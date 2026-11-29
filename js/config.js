@@ -4,10 +4,10 @@
 
 export const CONFIG = {
   // Apps Script Web App URL, ending in /exec (Deploy -> Manage deployments).
-  API_URL: 'PASTE_YOUR_APPS_SCRIPT_EXEC_URL_HERE',
+  API_URL: 'https://script.google.com/macros/s/AKfycby_98EJnbf8-lLpbJdjwzsiWhYnIMSphZ2MG_U-5waW9PqYKASTvJFjXONvJP5LrTidOQ/exec',
 
   // Google Cloud -> Google Auth Platform -> Clients -> your Web client ID.
-  OAUTH_CLIENT_ID: 'PASTE_YOUR_CLIENT_ID.apps.googleusercontent.com',
+  OAUTH_CLIENT_ID: '831729862480-nrs27tlhr2457p67up3ahe9gi5k61atq.apps.googleusercontent.com',
 
   // Map defaults (Edinburgh city centre).
   MAP_CENTER: [55.9533, -3.1883],
