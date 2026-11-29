@@ -110,6 +110,7 @@ function renderReport() {
     `When: ${new Date().toISOString()}`,
     `Device: ${navigator.userAgent}`,
     `Signed in: ${state.me ? 'yes' : 'no'}`,
+    `Site: ${location.origin}`,
     '',
   ];
   for (const [id, name] of TESTS) {
@@ -142,7 +143,7 @@ async function onIdToken(idToken) {
     await confirmSession();
   } catch (err) {
     toast(err.message, 'error');
-    setResult('S2', 'fail', `${err.code}: ${err.message}`);
+    setResult('S2', 'fail', err.code === 'NOT_A_MEMBER' ? `${err.code}: ${err.message}` : signInHelp(`${err.code}: ${err.message}`));
   }
 }
 
@@ -164,12 +165,38 @@ async function showSignedOut() {
   $('#btn-signout').hidden = true;
   const slot = $('#signin-button');
   slot.hidden = false;
+  setResult('S2', 'running', 'Waiting for the Google sign-in button…');
   try {
     await renderSignInButton(slot, onIdToken);
+    // Google gives no error event when it refuses to draw the button (wrong
+    // origin or client ID), so check after a few seconds whether anything showed.
+    setTimeout(() => {
+      if (state.me) return;
+      // Measure what Google put inside the slot (the slot itself has a minimum height).
+      const drawn = Math.max(0, ...[...slot.children].map((c) => c.offsetHeight));
+      if (drawn >= 30) {
+        setResult('S2', 'running', 'Tap the Google button above to sign in.');
+      } else {
+        setResult('S2', 'fail', signInHelp('The Google sign-in button did not appear.'));
+      }
+    }, 6000);
   } catch (err) {
-    setResult('S2', 'fail', err.message);
+    setResult('S2', 'fail', signInHelp(err.message));
   }
   $('#poll-line').textContent = 'Waiting for sign-in…';
+}
+
+/** Checklist shown when Google's button will not appear or sign-in fails. */
+function signInHelp(reason) {
+  const id = String(CONFIG.OAUTH_CLIENT_ID);
+  return [
+    reason,
+    'Check:',
+    `1. Google Cloud → Google Auth Platform → Clients → your Web client → Authorized JavaScript origins must be exactly ${location.origin} (no path, no / at the end). After saving, it can take from 5 minutes to a few hours to start working.`,
+    `2. OAUTH_CLIENT_ID in js/config.js must be that client's ID. This page has ${id.slice(0, 14)}…${id.slice(-30)}`,
+    '3. Turn off ad or content blockers for this site (they can block accounts.google.com).',
+    '4. Google Auth Platform → Audience: both emails are listed as test users.',
+  ].join('\n');
 }
 
 async function signOut() {
@@ -442,6 +469,22 @@ async function resolveLink() {
 
 // ---------- start-up ----------
 
+/** Explain exactly which config.js value is wrong, showing what this page actually loaded. */
+function configProblems() {
+  const show = (v) => `"${String(v).slice(0, 60)}${String(v).length > 60 ? '…' : ''}"`;
+  const out = [];
+  const url = String(CONFIG.API_URL);
+  const id = String(CONFIG.OAUTH_CLIENT_ID);
+  if (url.includes('PASTE_')) out.push('API_URL still has the placeholder (this page loaded the old config.js: if you already saved it on GitHub, wait 10 minutes or open the site in a private tab).');
+  else if (url !== url.trim()) out.push(`API_URL has a space at the start or end: ${show(url)}`);
+  else if (!url.startsWith('https://script.google.com/')) out.push(`API_URL must start with https://script.google.com/ but is ${show(url)}`);
+  else if (!url.endsWith('/exec')) out.push(`API_URL should end with /exec (Deploy → Manage deployments → Web app URL), but ends ${show(url.slice(-20))}`);
+  if (id.startsWith('PASTE_')) out.push('OAUTH_CLIENT_ID still has the placeholder.');
+  else if (id !== id.trim()) out.push(`OAUTH_CLIENT_ID has a space at the start or end: ${show(id)}`);
+  else if (!id.endsWith('.apps.googleusercontent.com')) out.push(`OAUTH_CLIENT_ID must end with .apps.googleusercontent.com but is ${show(id)}`);
+  return out.length ? out : ['Unknown problem: check both values in js/config.js.'];
+}
+
 function wire() {
   $('#btn-ping').onclick = runPing;
   $('#btn-signout').onclick = signOut;
@@ -474,8 +517,12 @@ async function start() {
   initMap();
 
   if (!isConfigured()) {
-    $('#config-warning').hidden = false;
-    setResult('S0', 'fail', 'js/config.js still has placeholder values.');
+    const problems = configProblems();
+    const box = $('#config-warning');
+    box.hidden = false;
+    box.textContent = `js/config.js is not set up yet:\n• ${problems.join('\n• ')}`;
+    box.style.whiteSpace = 'pre-line';
+    setResult('S0', 'fail', problems.join(' '));
     return;
   }
 
