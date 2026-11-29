@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f3d2e">
+  <title>Rugby Trip: Phase 0 Spike</title>
+
+  <!-- Leaflet 1.9.4 from unpkg, pinned with integrity hashes (verified against the npm package). -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="css/styles.css">
+
+  <!-- Google Identity Services: the free "Sign in with Google" button. -->
+  <script src="https://accounts.google.com/gsi/client" async></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    // Start-up check. Runs even if the app's own code cannot load: after 6 s,
+    // if spike.js has not started, it lists which file is missing or broken.
+    window.__bootErrors = [];
+    window.addEventListener('error', function (e) {
+      if (e.message) window.__bootErrors.push(e.message + (e.filename ? ' (' + e.filename.split('/').slice(-2).join('/') + ' line ' + e.lineno + ')' : ''));
+    }, true);
+    setTimeout(async function () {
+      if (window.__spikeStarted) return;
+      var lines = ['The page\'s code did not start. File check:'];
+      var files = ['js/config.js', 'js/api.js', 'js/auth.js', 'js/geo.js', 'js/links.js', 'js/map.js', 'js/spike.js'];
+      for (var i = 0; i < files.length; i++) {
+        var f = files[i];
+        try {
+          var r = await fetch(f, { cache: 'no-store' });
+          if (!r.ok) { lines.push('✗ ' + f + ': MISSING (' + r.status + '). Check the name and folder (capital letters matter).'); continue; }
+          if (f === 'js/spike.js') { lines.push('✓ ' + f + ': found'); continue; } // importing it again would restart the page
+          try { await import('./' + f + '?check=' + Date.now()); lines.push('✓ ' + f + ': OK'); }
+          catch (err) { lines.push('✗ ' + f + ': BROKEN: ' + err.message); }
+        } catch (err) { lines.push('✗ ' + f + ': could not load (' + err.message + ')'); }
+      }
+      if (typeof L === 'undefined') lines.push('✗ Leaflet (map library) did not load from unpkg.com.');
+      if (window.__bootErrors.length) lines.push('Errors: ' + window.__bootErrors.join(' | '));
+      var box = document.getElementById('boot-error');
+      box.textContent = lines.join('\n');
+      box.hidden = false;
+    }, 6000);
+  </script>
+  <script type="module" src="js/spike.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Phase 0 spike <small class="ver">v4</small></h1>
+    <div id="who" class="who">Not signed in</div>
+  </header>
+
+  <main class="stack">
+    <pre id="boot-error" class="banner banner--warn boot-error" hidden></pre>
+    <p id="config-warning" class="banner banner--warn" hidden>
+      <code>js/config.js</code> still has placeholder values. Paste your Apps Script <code>/exec</code> URL and OAuth Client ID, then push again.
+    </p>
+
+    <!-- S0 -->
+    <section class="card" data-test="S0">
+      <h2><span class="tag">S0</span> Server connection (CORS) <span class="chip" data-chip></span></h2>
+      <p class="hint">A POST from this page to Apps Script, with no sign-in. Runs automatically.</p>
+      <button class="btn" id="btn-ping">Ping server again</button>
+      <p class="detail" data-detail></p>
+    </section>
+
+    <!-- S2 -->
+    <section class="card" data-test="S2">
+      <h2><span class="tag">S2</span> Sign in with Google <span class="chip" data-chip></span></h2>
+      <p class="hint">Pass = the server returns your real email.</p>
+      <div id="signin-button" class="signin-slot"></div>
+      <button class="btn btn--quiet" id="btn-signout" hidden>Sign out</button>
+      <p class="detail" data-detail></p>
+    </section>
+
+    <!-- S1 -->
+    <section class="card" data-test="S1">
+      <h2><span class="tag">S1</span> Phone location <span class="chip" data-chip></span></h2>
+      <p class="hint">Allow location when asked. Pass = coordinates appear and a blue dot shows on the map.</p>
+      <button class="btn" id="btn-locate">Get my location</button>
+      <p class="detail" data-detail></p>
+    </section>
+
+    <!-- S3 -->
+    <section class="card card--map" data-test="S3">
+      <h2><span class="tag">S3</span> Map + 20 pins from the Sheet <span class="chip" data-chip></span></h2>
+      <p class="hint">Pass = map tiles and 20 numbered pins appear within about 3 seconds on mobile data. Pins: grey = unrated, red, amber, light green, dark green, ⚑ = anchor.</p>
+      <div id="map" class="map" role="region" aria-label="Map"></div>
+      <div class="row">
+        <button class="btn" id="btn-pins">Reload pins</button>
+        <button class="btn btn--quiet" id="btn-fit">Fit all</button>
+      </div>
+      <p class="detail" data-detail></p>
+      <p class="detail" id="pin-tap"></p>
+    </section>
+
+    <!-- S5 -->
+    <section class="card" data-test="S5">
+      <h2><span class="tag">S5</span> Geocode 5 pubs + one walking time <span class="chip" data-chip></span></h2>
+      <p class="hint">Purple pins appear on the map. Check each is on the right building; note how many need moving.</p>
+      <div class="row">
+        <button class="btn" id="btn-geocode">Geocode 5 pubs</button>
+        <button class="btn" id="btn-walk">Walking time: Haymarket → Waverley</button>
+      </div>
+      <ol id="geocode-list" class="list"></ol>
+      <p class="detail" data-detail></p>
+      <div class="manual" data-manual="S5"></div>
+    </section>
+
+    <!-- S6 -->
+    <section class="card" data-test="S6">
+      <h2><span class="tag">S6</span> Two phones saving at once <span class="chip" data-chip></span></h2>
+      <p class="hint">Count down "3, 2, 1" and both press <strong>Write 10 at once</strong> together. Pass = every write succeeds and the log grows by exactly 20.</p>
+      <div class="row">
+        <button class="btn" id="btn-write1">Write 1 row</button>
+        <button class="btn" id="btn-write10">Write 10 at once</button>
+      </div>
+      <p class="detail" data-detail></p>
+    </section>
+
+    <!-- S7 -->
+    <section class="card" data-test="S7">
+      <h2><span class="tag">S7</span> Live refresh every 20 s <span class="chip" data-chip></span></h2>
+      <p class="hint">Pass = within about 30 seconds this phone shows a row written on the other phone.</p>
+      <p class="poll" id="poll-line">Waiting for sign-in…</p>
+      <ul id="poll-last" class="list list--small"></ul>
+      <p class="detail" data-detail></p>
+    </section>
+
+    <!-- S4 + S8 -->
+    <section class="card" data-test="S4">
+      <h2><span class="tag">S4</span> Route links with waypoints <span class="chip" data-chip></span></h2>
+      <p class="hint">Each opens Google Maps in a new tab. Count the stops Google shows, then come back here.</p>
+      <div class="row">
+        <button class="btn" data-route="3">Route: 3 waypoints</button>
+        <button class="btn" data-route="9">Route: 9 waypoints</button>
+        <button class="btn" data-route="12">Route: 12 waypoints</button>
+      </div>
+      <div id="route-legs" class="row"></div>
+      <p class="detail" data-detail></p>
+      <div class="manual" data-manual="S4"></div>
+    </section>
+
+    <section class="card" data-test="S8">
+      <h2><span class="tag">S8</span> Place, nearby and pasted links <span class="chip" data-chip></span></h2>
+      <div class="row">
+        <button class="btn" id="btn-dir">Walk to The Bow Bar</button>
+        <button class="btn" id="btn-view">View The Bow Bar</button>
+        <button class="btn" id="btn-nearby">Search nearby pubs</button>
+      </div>
+      <label class="field">
+        <span>Paste a Google Maps link (full or maps.app.goo.gl short link)</span>
+        <input id="link-input" type="url" inputmode="url" autocomplete="off" placeholder="https://maps.app.goo.gl/…">
+      </label>
+      <button class="btn" id="btn-resolve">Resolve link</button>
+      <p class="detail" data-detail></p>
+      <div class="manual" data-manual="S8"></div>
+    </section>
+
+    <section class="card">
+      <h2>Results</h2>
+      <p class="hint">Copy this and paste it back into the build chat.</p>
+      <pre id="report" class="report"></pre>
+      <button class="btn" id="btn-copy">Copy results</button>
+    </section>
+  </main>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>
