@@ -131,6 +131,8 @@ body {
 
 .banner { padding: 12px 14px; border-radius: 12px; margin: 0; }
 .banner--warn { background: var(--warn-bg); }
+.boot-error { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.45 ui-monospace, monospace; }
+.ver { font-size: 12px; font-weight: 600; opacity: .75; }
 
 .report {
   white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.4 ui-monospace, monospace;
