@@ -512,6 +512,7 @@ function wire() {
 }
 
 async function start() {
+  window.__spikeStarted = true; // tells the start-up check in index.html the code loaded
   for (const [id] of TESTS) setResult(id, 'pending');
   wire();
   initMap();
