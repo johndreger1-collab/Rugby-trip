@@ -1,0 +1,140 @@
+/**
+ * Geo.gs: geocoding, walking directions and Google Maps link resolving.
+ *
+ * Uses only Apps Script's built-in Maps service and UrlFetchApp: free, no API
+ * key, with daily quotas on the Owner's account. Results are cached.
+ */
+
+var GEOCODE_CACHE_SECONDS = 21600; // 6 hours, the CacheService maximum
+
+/**
+ * Look up a place by name or address.
+ * Returns { lat, lng, formattedAddress, matchNote, partialMatch } or null if nothing found.
+ * bounds (optional) biases results: { swLat, swLng, neLat, neLng }.
+ */
+function geocodePlace_(query, bounds) {
+  var q = str_(query, 300, true, 'Search text');
+  var cache = CacheService.getScriptCache();
+  var key = 'geo:' + sha256Hex_(q.toLowerCase() + JSON.stringify(bounds || null));
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+
+  var geocoder = Maps.newGeocoder().setRegion('uk');
+  if (bounds) geocoder.setBounds(bounds.swLat, bounds.swLng, bounds.neLat, bounds.neLng);
+  var res = geocoder.geocode(q);
+
+  var out = null;
+  if (res.status === 'OK' && res.results && res.results.length) {
+    var r = res.results[0];
+    // location_type: ROOFTOP is exact; GEOMETRIC_CENTER / APPROXIMATE mean "check the pin".
+    var locType = r.geometry.location_type;
+    var note = locType === 'ROOFTOP' ? 'Exact address match' :
+      locType === 'RANGE_INTERPOLATED' ? 'Close (interpolated on the street)' :
+      'Approximate: check the pin';
+    if (r.partial_match) note += '; partial match, check the name';
+    out = {
+      lat: r.geometry.location.lat,
+      lng: r.geometry.location.lng,
+      formattedAddress: r.formatted_address,
+      matchNote: note,
+      partialMatch: !!r.partial_match,
+      locationType: locType,
+      resultCount: res.results.length
+    };
+  } else if (res.status !== 'ZERO_RESULTS') {
+    throw appError_('QUOTA', 'Geocoding failed (' + res.status + '). Try again later.');
+  }
+
+  cache.put(key, JSON.stringify(out), GEOCODE_CACHE_SECONDS);
+  return out;
+}
+
+/**
+ * Walking time between two points. Each point is "lat,lng" or an address string.
+ * Returns { seconds, text, meters, distanceText }.
+ */
+function getWalkingTime_(from, to) {
+  var cache = CacheService.getScriptCache();
+  var key = 'walk:' + sha256Hex_(String(from) + '|' + String(to));
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+
+  var res = Maps.newDirectionFinder()
+    .setOrigin(from)
+    .setDestination(to)
+    .setMode(Maps.DirectionFinder.Mode.WALKING)
+    .getDirections();
+
+  if (res.status !== 'OK' || !res.routes || !res.routes.length) {
+    throw appError_('NOT_FOUND', 'No walking route found (' + res.status + ').');
+  }
+  var leg = res.routes[0].legs[0];
+  var out = {
+    seconds: leg.duration.value,
+    text: leg.duration.text,
+    meters: leg.distance.value,
+    distanceText: leg.distance.text,
+    startAddress: leg.start_address,
+    endAddress: leg.end_address
+  };
+  cache.put(key, JSON.stringify(out), GEOCODE_CACHE_SECONDS);
+  return out;
+}
+
+// Only Google Maps hosts may be fetched, so the API cannot be used to fetch arbitrary URLs.
+var MAPS_HOST_RE = /^https:\/\/(maps\.app\.goo\.gl|goo\.gl|(www\.|maps\.)?google\.[a-z.]{2,6})\//i;
+
+/**
+ * Action: turn a pasted Google Maps link into { name, lat, lng, resolvedUrl }.
+ * Handles full links (@lat,lng and !3d..!4d..) and short maps.app.goo.gl links.
+ */
+function resolveMapsLink(caller, payload) {
+  var url = str_(payload.url, 2000, true, 'Link');
+  var match = url.match(/https:\/\/\S+/);
+  if (!match) throw appError_('VALIDATION', 'That does not look like a link. Copy it from Google Maps\' Share button.');
+  url = match[0];
+  if (!MAPS_HOST_RE.test(url)) throw appError_('VALIDATION', 'Only Google Maps links are supported.');
+
+  // Follow short-link redirects ourselves, up to 5 hops, staying on Google hosts.
+  for (var hop = 0; hop < 5 && !parseMapsUrl_(url); hop++) {
+    var res = UrlFetchApp.fetch(url, { followRedirects: false, muteHttpExceptions: true });
+    var headers = res.getHeaders();
+    var next = headers.Location || headers.location;
+    if (!next) break;
+    // Google sometimes routes through a cookie consent page; take its "continue" target.
+    var consent = String(next).match(/^https:\/\/consent\.google\.[a-z.]+\/.*[?&]continue=([^&]+)/i);
+    if (consent) next = decodeURIComponent(consent[1]);
+    if (!MAPS_HOST_RE.test(next)) break;
+    url = next;
+  }
+
+  var parsed = parseMapsUrl_(url);
+  if (!parsed) {
+    throw appError_('VALIDATION', 'Could not find a location in that link. Try opening the place in Google Maps and sharing it again, or drop a pin instead.');
+  }
+  parsed.resolvedUrl = url;
+  return parsed;
+}
+
+/** Pure parser (no network) so it can be tested. Returns { name, lat, lng, precision } or null. */
+function parseMapsUrl_(url) {
+  var lat, lng, precision;
+  // !3d<lat>!4d<lng> is the place's own pin; prefer it over the viewport centre.
+  var pin = url.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+  var view = url.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  var q = url.match(/[?&](?:q|query|destination|ll)=(-?\d+(?:\.\d+)?)(?:,|%2C)(-?\d+(?:\.\d+)?)/i);
+  if (pin) { lat = pin[1]; lng = pin[2]; precision = 'place pin'; }
+  else if (q) { lat = q[1]; lng = q[2]; precision = 'coordinates in link'; }
+  else if (view) { lat = view[1]; lng = view[2]; precision = 'map centre: check the pin'; }
+  else return null;
+
+  lat = Number(lat); lng = Number(lng);
+  if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return null;
+
+  var name = '';
+  var nameMatch = url.match(/\/place\/([^\/@?]+)/);
+  if (nameMatch) {
+    try { name = decodeURIComponent(nameMatch[1].replace(/\+/g, ' ')); } catch (e) { name = nameMatch[1]; }
+  }
+  return { name: name, lat: lat, lng: lng, precision: precision };
+}
