@@ -22,6 +22,7 @@ const TESTS = [
   ['S6', 'Simultaneous saves'],
   ['S7', 'Live refresh'],
   ['S8', 'Place / nearby / pasted links'],
+  ['P1', 'Phase 1 data API'],
 ];
 
 const state = {
@@ -37,6 +38,7 @@ const state = {
   pollCount: 0,
   lastRowCount: null,
   seenRows: null,    // Set of row keys seen so far (baseline taken on first poll)
+  trips: [],
 };
 const results = {};
 const notes = {};
@@ -156,6 +158,7 @@ async function confirmSession() {
   setResult('S2', 'pass', `Server says you are ${me.email} (${me.displayName}). Sign-in check took ${secs(lastCallMs)}.`);
   loadPins();
   startPolling();
+  p1Check();
 }
 
 async function showSignedOut() {
@@ -236,7 +239,7 @@ function initMap() {
     return;
   }
   state.map = createMap($('#map'), {
-    onFirstTiles: () => { state.firstTilesMs = Math.round(performance.now() - PAGE_START); },
+    onFirstTiles: () => { state.firstTilesMs = Math.round(performance.now() - PAGE_START); }, // first tile image arrived
     onPinTap: (p) => {
       let walk = '';
       if (state.myPos) {
@@ -467,6 +470,63 @@ async function resolveLink() {
   });
 }
 
+// ---------- P1: Phase 1 data API ----------
+
+function renderTrips() {
+  const ul = $('#p1-trips');
+  ul.replaceChildren(...state.trips.map((t) => {
+    const li = document.createElement('li');
+    li.textContent = `${t.city}${t.fixture ? `: ${t.fixture}` : ''} · you are ${t.myRole} · ${t.memberCount} member${t.memberCount === 1 ? '' : 's'}`;
+    return li;
+  }));
+  $('#btn-p1-trip').hidden = state.trips.some((t) => t.city === 'Edinburgh');
+}
+
+async function p1Check() {
+  if (!state.me) return toast('Sign in first.', 'error');
+  setResult('P1', 'running');
+  await withBusy($('#btn-p1-check'), async () => {
+    const me = await api('whoAmI');
+    const settings = await api('getSettings');
+    state.trips = await api('getMyTrips');
+    renderTrips();
+    const ok = settings && settings.SplitThreshold !== undefined && Array.isArray(state.trips);
+    setResult('P1', ok ? 'pass' : 'fail',
+      `Data API works. ${Object.keys(settings).length} settings loaded (split threshold ${settings.SplitThreshold}, currency ${settings.Currency}). ` +
+      `You are in ${state.trips.length} trip${state.trips.length === 1 ? '' : 's'}.${me.isAppOwner ? ' You are an app owner.' : ''}`);
+  }, (err) => setResult('P1', 'fail', err.code === 'NOT_FOUND'
+    ? `${err.message} The new back-end code is not live yet: in Apps Script use Deploy → Manage deployments → pencil → Version: New version → Deploy.`
+    : `${err.code}: ${err.message}`));
+}
+
+async function p1CreateTrip() {
+  if (!state.me) return toast('Sign in first.', 'error');
+  await withBusy($('#btn-p1-trip'), async () => {
+    const trip = await api('createTrip', { city: 'Edinburgh', venueName: 'Murrayfield Stadium' });
+    toast(`Trip created: ${trip.city}`, 'ok');
+    state.trips = await api('getMyTrips');
+    renderTrips();
+  });
+}
+
+async function p1AddMember() {
+  const trip = state.trips.find((t) => t.myRole === 'Owner');
+  if (!trip) return toast('Create the Edinburgh trip first (or tap Check data API).', 'error');
+  const email = $('#p1-email').value.trim();
+  const displayName = $('#p1-name').value.trim();
+  if (!email) return toast('Enter their Google email.', 'error');
+  await withBusy($('#btn-p1-member'), async () => {
+    const members = await api('addMember', { tripId: trip.tripId, email, displayName });
+    toast(`${email} added. They can sign in now.`, 'ok', 6000);
+    $('#p1-email').value = '';
+    $('#p1-name').value = '';
+    document.querySelector('[data-test="P1"] [data-detail]').textContent =
+      `Members of ${trip.city}: ${members.map((m) => `${m.displayName} (${m.role})`).join(', ')}.`;
+    state.trips = await api('getMyTrips');
+    renderTrips();
+  });
+}
+
 // ---------- start-up ----------
 
 /** Explain exactly which config.js value is wrong, showing what this page actually loaded. */
@@ -500,6 +560,9 @@ function wire() {
   $('#btn-view').onclick = () => { openExternal(placeUrl({ name: 'The Bow Bar', area: 'Old Town', city: 'Edinburgh' })); renderS8Manual(); };
   $('#btn-nearby').onclick = () => { openExternal(nearbySearchUrl('pubs', state.myPos || { lat: CONFIG.MAP_CENTER[0], lng: CONFIG.MAP_CENTER[1] })); renderS8Manual(); };
   $('#btn-resolve').onclick = resolveLink;
+  $('#btn-p1-check').onclick = p1Check;
+  $('#btn-p1-trip').onclick = p1CreateTrip;
+  $('#btn-p1-member').onclick = p1AddMember;
   $('#btn-copy').onclick = async () => {
     try {
       await navigator.clipboard.writeText($('#report').textContent);

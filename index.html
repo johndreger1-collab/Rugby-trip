@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f3d2e">
-  <title>Rugby Trip: Phase 0 Spike</title>
+  <title>Rugby Trip: Spike</title>
 
   <!-- Leaflet 1.9.4 from unpkg, pinned with integrity hashes (verified against the npm package). -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -47,7 +47,7 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>Phase 0 spike <small class="ver">v4</small></h1>
+    <h1>Phase 0 spike <small class="ver">v5 · Phase 1</small></h1>
     <div id="who" class="who">Not signed in</div>
   </header>
 
@@ -56,6 +56,27 @@
     <p id="config-warning" class="banner banner--warn" hidden>
       <code>js/config.js</code> still has placeholder values. Paste your Apps Script <code>/exec</code> URL and OAuth Client ID, then push again.
     </p>
+
+    <!-- Phase 1 -->
+    <section class="card" data-test="P1">
+      <h2><span class="tag">P1</span> Trips and members (Phase 1) <span class="chip" data-chip></span></h2>
+      <p class="hint">Checks the new data API. Creating the trip makes your real Edinburgh trip; adding your mate lets them sign in.</p>
+      <div class="row">
+        <button class="btn" id="btn-p1-check">Check data API</button>
+        <button class="btn" id="btn-p1-trip">Create Edinburgh trip</button>
+      </div>
+      <ul id="p1-trips" class="list"></ul>
+      <label class="field">
+        <span>Add a member to the trip above (their Google email)</span>
+        <input id="p1-email" type="email" inputmode="email" autocomplete="off" placeholder="mate@gmail.com">
+      </label>
+      <label class="field">
+        <span>Their name (shown next to their scores)</span>
+        <input id="p1-name" type="text" autocomplete="off" placeholder="First name">
+      </label>
+      <div class="row"><button class="btn" id="btn-p1-member">Add member</button></div>
+      <p class="detail" data-detail></p>
+    </section>
 
     <!-- S0 -->
     <section class="card" data-test="S0">

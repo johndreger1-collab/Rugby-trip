@@ -30,7 +30,9 @@ export function formatWalk(minutes) {
 
 /** "~350 m" / "~1.2 km" style label. */
 export function formatDistance(meters) {
-  return meters < 1000 ? `~${Math.round(meters / 10) * 10} m` : `~${(meters / 1000).toFixed(1)} km`;
+  if (meters < 1000) return `~${Math.round(meters / 10) * 10} m`;
+  if (meters < 10000) return `~${(meters / 1000).toFixed(1)} km`;
+  return `~${Math.round(meters / 1000).toLocaleString('en-GB')} km`;
 }
 
 /** Tooltip text explaining the estimate (shown once per screen). */

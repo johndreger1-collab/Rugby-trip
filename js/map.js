@@ -39,7 +39,8 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
-  if (onFirstTiles) tiles.once('load', onFirstTiles);
+  // 'tileload' fires when the first real tile image arrives ('load' can fire before any tile is requested).
+  if (onFirstTiles) tiles.once('tileload', onFirstTiles);
 
   const pinLayer = L.layerGroup().addTo(map);
   const extraLayers = {};
