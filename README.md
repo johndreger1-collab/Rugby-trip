@@ -1,4 +1,79 @@
-# Rugby Trip Companion: Phase 0 (setup and spike)
+# Rugby Trip Companion
+
+## Phase 2 update (map, list, places)
+
+The site's front page is now the real app. The spike test page moves to `spike.html`, and the Trip tab links to it under "Diagnostics".
+
+**A. Apps Script (back end).** Allow about 5 minutes.
+
+1. Replace the contents of **`Code`**, **`Geo`** and **`Tests`** with the new `backend/Code.gs`, `Geo.gs` and `Tests.gs`. `Data`, `Auth` and `Spike` are unchanged.
+2. Save. Run **testAll**: every line should say `PASS`.
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. GitHub (front end).** The zip doesn't contain `js/config.js`, so your settings are safe.
+
+1. Unzip, open the `rugby-trip-app` folder, and select **everything inside it**: `index.html`, `spike.html`, `README.md`, and the `css`, `js` and `backend` folders.
+2. In your repo: **Add file → Upload files** → drag them all in → **Commit**. GitHub keeps the folders and replaces files with the same name.
+3. Wait for the green tick in **Actions**.
+
+**C. Check it on both phones** (private tab the first time). The top bar should show **v6**.
+
+| Check | Expect |
+|---|---|
+| Sign in | You land on the Map with your Edinburgh trip in the top bar |
+| ＋ Add place → **Search** "The Bow Bar" | Up to 3 matches. Pick one, drag the pin onto the door, choose **Whisky Bar**, tick a tag, Save. A grey "–" pin appears (grey = not rated yet) |
+| ＋ Add place → **Drop a pin** | A yellow "Tap the map" banner. Tap a spot, name it, Save |
+| ＋ Add place → **Paste link** | In Google Maps: open a pub → Share → Copy link → paste → the name fills in → Save |
+| Tap a pin | Card with category, area, status (Want), **"~N min walk (estimate)"**, hours note ⚠, tags, notes |
+| Card → **Go** / **View in Google Maps** | Opens Google Maps in a new tab. Coming back, the app is still there |
+| Card → **Edit** | Change notes → Save → the card shows the new notes |
+| Card → **Move pin** | Drag → Confirm. The pin moves |
+| **List** tab | The same places, with the same filter chips. Sort by Best score / Nearest / Status / Name |
+| Filter chips | Tap **Pub** on the Map. The List shows only pubs too. Tap again to clear |
+| **Phone A adds a place → phone B taps ↻** (or switches apps and back) | The new place appears on B. Automatic refresh every 20 s comes in Phase 4 |
+| Both edit the **same place's notes**, then both Save | The second one gets "Your mate changed this place a moment ago", and nothing is lost |
+| **Trip** tab | Trip details, members, add member (owner), new trip, sign out, diagnostics |
+
+Not in this phase yet: Rate (Phase 3), Mark Been / Skip / check-ins / auto-refresh / Nearby radius (Phase 4), Route (Phase 5), Get Me Home and seed import (Phase 6).
+
+---
+
+## Phase 1 update (data layer)
+
+Do this if you already finished the Phase 0 setup below. Allow about 15 minutes.
+
+**A. Apps Script (back end)**
+
+1. Open your Sheet → **Extensions → Apps Script**.
+2. Add a new script file named **`Data`** and paste in `backend/Data.gs`.
+3. Replace the contents of **`Code`**, **`Auth`** and **`Tests`** with the new `backend/Code.gs`, `Auth.gs` and `Tests.gs`. `Geo` and `Spike` are unchanged.
+4. Press **Save** (the disk icon).
+5. Pick **initSpreadsheet** in the function dropdown → **Run**. Approve if asked. It creates the Trips, Members, Places, Ratings, CheckIns, Routes, Criteria, Settings and Seed tabs, and fills in the default criteria, settings and the Edinburgh seed list. It's safe to run again.
+6. Run **testAll** → open **Execution log**. Every line should start with `PASS`. The test makes a trip with made-up `@test.invalid` accounts and deletes it again at the end.
+7. **Deploy → Manage deployments → pencil icon → Version: New version → Deploy.** Without this, the website keeps running the old code. Don't use "New deployment", because that changes the URL.
+
+**B. GitHub (front end)**
+
+Upload these files to the same folders, replacing the old ones. **Don't upload `js/config.js`.**
+
+| File | Folder |
+|---|---|
+| `index.html` | top level |
+| `js/spike.js`, `js/map.js`, `js/geo.js` | `js` |
+
+**C. Check it**
+
+Open the site in a private tab. The title should say **v5 · Phase 1**. Sign in. The new **P1** card runs by itself and should say PASS. Then:
+
+1. Tap **Create Edinburgh trip**. This is your real trip, not a test one.
+2. Enter your mate's Google email and name → **Add member**. They can now sign in without being on `ALLOWED_EMAILS`. They still need to be a test user in Google Auth Platform → Audience.
+3. Look at the Sheet: the trip is on **Trips**, and you both appear on **Members**.
+
+**Who can sign in now:** anyone who is a member of a trip, plus the emails in `ALLOWED_EMAILS`. Those emails are now the "app owners", who can also change Settings.
+
+---
+
+# Phase 0 (setup and spike)
 
 Front end: this repo, served free by GitHub Pages.
 Back end: Google Apps Script bound to a Google Sheet (`backend/` holds a copy of the script files).
@@ -95,7 +170,18 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 
 | File | Purpose |
 |---|---|
-| `index.html` | Spike page (replaced by the real app shell in Phase 2) |
+| `index.html` | The app: app bar, Map / List / Trip screens, tab bar |
+| `spike.html` | Spike test page (diagnostics) |
+| `css/app.css` | App layout: screens, tab bar, sheets, chips, list, badges |
+| `js/app.js` | Start-up, sign-in, tabs |
+| `js/store.js` | Shared state: trip, places, filters, location, distance estimates |
+| `js/ui.js` | DOM helpers: safe element builder, toasts, bottom sheets, chips |
+| `js/map-screen.js` | Map screen: pins, filters, ＋ Add place, locate |
+| `js/list-screen.js` | List screen: sorting and filters |
+| `js/trip-screen.js` | Trip screen: details, members, switch/create trip, sign out |
+| `js/filters.js` | Category chip row shared by Map and List |
+| `js/place-card.js` | Place card (Go, View in Google Maps, Edit, Move pin) and score badge |
+| `js/place-form.js` | Add place three ways, edit details, move pin |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |
@@ -103,9 +189,10 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/geo.js` | Distances, "~" walking estimates, phone location |
 | `js/links.js` | Every Google Maps link, including route splitting |
 | `js/map.js` | All Leaflet map code |
-| `js/spike.js` | Spike tests (deleted after Phase 0) |
+| `js/spike.js` | Spike tests (used by spike.html) |
 | `backend/Code.gs` | API router, errors, lock helper |
-| `backend/Auth.gs` | Token verification and sessions |
+| `backend/Data.gs` | All spreadsheet access: tabs, defaults, trips, members, places, settings, sessions |
+| `backend/Auth.gs` | Google sign-in check and session tokens |
 | `backend/Geo.gs` | Geocoding, walking time, Maps link resolving |
 | `backend/Spike.gs` | Spike-only actions (deleted after Phase 0) |
 | `backend/Tests.gs` | Tests to run in the Apps Script editor |

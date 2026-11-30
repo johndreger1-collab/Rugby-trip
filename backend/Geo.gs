@@ -50,6 +50,68 @@ function geocodePlace_(query, bounds) {
 }
 
 /**
+ * Up to `max` geocoder matches for a name or address, best first.
+ * Each: { lat, lng, formattedAddress, matchNote, partialMatch, locationType }.
+ */
+function geocodeCandidates_(query, bounds, max) {
+  var q = str_(query, 300, true, 'Search text');
+  var cache = CacheService.getScriptCache();
+  var key = 'geoc:' + sha256Hex_(q.toLowerCase() + JSON.stringify(bounds || null));
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit).slice(0, max || 3);
+
+  var geocoder = Maps.newGeocoder();
+  if (bounds) geocoder.setBounds(bounds.swLat, bounds.swLng, bounds.neLat, bounds.neLng);
+  var res = geocoder.geocode(q);
+  if (res.status !== 'OK' && res.status !== 'ZERO_RESULTS') {
+    throw appError_('QUOTA', 'Address lookup failed (' + res.status + '). Try again later, or drop a pin instead.');
+  }
+  var out = (res.results || []).slice(0, 5).map(function (r) {
+    var locType = r.geometry.location_type;
+    var note = locType === 'ROOFTOP' ? 'Exact address match' :
+      locType === 'RANGE_INTERPOLATED' ? 'Close (interpolated on the street)' : 'Approximate: check the pin';
+    if (r.partial_match) note += '; partial match, check the name';
+    return {
+      lat: r.geometry.location.lat, lng: r.geometry.location.lng, formattedAddress: r.formatted_address,
+      matchNote: note, partialMatch: !!r.partial_match, locationType: locType
+    };
+  });
+  cache.put(key, JSON.stringify(out), GEOCODE_CACHE_SECONDS);
+  return out.slice(0, max || 3);
+}
+
+/**
+ * Action: look up a place by name or address for the "type a name" add-place method.
+ * Payload { tripId, query }. The search is biased to the trip's area: the box
+ * around its places/venue/lodging, padded ~5 km, and the trip city is added to
+ * the text if missing. Returns { query, candidates: [...] } (up to 3).
+ */
+function geocodePlace(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var q = str_(payload.query, 200, true, 'Search text');
+  var trip = table_('Trips').rows.filter(function (t) { return t.TripID === tripId; })[0];
+  var city = trip ? trip.City : '';
+  var full = city && q.toLowerCase().indexOf(city.toLowerCase()) === -1 ? q + ', ' + city : q;
+  return { query: full, candidates: geocodeCandidates_(full, tripBounds_(tripId, trip), 3) };
+}
+
+/** Bounding box of the trip's known points, padded by about 5 km. Null if none. */
+function tripBounds_(tripId, trip) {
+  var pts = table_('Places').rows.filter(function (p) { return p.TripID === tripId && p.Lat !== null; })
+    .map(function (p) { return [p.Lat, p.Lng]; });
+  if (trip && trip.VenueLat !== null) pts.push([trip.VenueLat, trip.VenueLng]);
+  if (trip && trip.LodgingLat !== null) pts.push([trip.LodgingLat, trip.LodgingLng]);
+  if (!pts.length) return null;
+  var lats = pts.map(function (p) { return p[0]; }), lngs = pts.map(function (p) { return p[1]; });
+  var pad = 0.045; // ~5 km of latitude
+  return {
+    swLat: Math.min.apply(null, lats) - pad, swLng: Math.min.apply(null, lngs) - pad * 1.8,
+    neLat: Math.max.apply(null, lats) + pad, neLng: Math.max.apply(null, lngs) + pad * 1.8
+  };
+}
+
+/**
  * Walking time between two points. Each point is "lat,lng" or an address string.
  * Returns { seconds, text, meters, distanceText }.
  */
@@ -94,6 +156,7 @@ function resolveMapsLink(caller, payload) {
   if (!match) throw appError_('VALIDATION', 'That does not look like a link. Copy it from Google Maps\' Share button.');
   url = match[0];
   if (!MAPS_HOST_RE.test(url)) throw appError_('VALIDATION', 'Only Google Maps links are supported.');
+  var pasted = url;
 
   // Follow short-link redirects ourselves, up to 5 hops, staying on Google hosts.
   for (var hop = 0; hop < 5 && !parseMapsUrl_(url); hop++) {
@@ -113,6 +176,7 @@ function resolveMapsLink(caller, payload) {
     throw appError_('VALIDATION', 'Could not find a location in that link. Try opening the place in Google Maps and sharing it again, or drop a pin instead.');
   }
   parsed.resolvedUrl = url;
+  parsed.pastedUrl = pasted.length <= 1000 ? pasted : url.slice(0, 1000);
   return parsed;
 }
 

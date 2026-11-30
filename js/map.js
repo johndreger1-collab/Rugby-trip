@@ -2,6 +2,7 @@
 // Leaflet itself is loaded from the CDN in index.html as the global `L`.
 //
 // Pins always show their number (never colour alone). Anchors are a square with a flag.
+// Skipped places are faded; places whose location is not confirmed get a dashed outline.
 
 import { CONFIG } from './config.js';
 
@@ -14,49 +15,64 @@ export function scoreBand(score, t = CONFIG.SCORE_THRESHOLDS) {
   return 'darkgreen';
 }
 
-function pinIcon({ band, label, kind }) {
+const OSM_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
+/** Build a pin icon. The label goes in via textContent, then outerHTML, so it is always escaped. */
+function pinIcon({ band, label, kind, extraClass = '' }) {
   const span = document.createElement('span');
-  span.textContent = label; // textContent, then outerHTML: the label is escaped, never raw HTML
+  span.textContent = label;
   const inner = document.createElement('div');
-  inner.className = kind === 'anchor' ? 'pin pin--anchor' : `pin pin--${band}`;
+  inner.className = `${kind === 'anchor' ? 'pin pin--anchor' : `pin pin--${band}`} ${extraClass}`.trim();
   inner.appendChild(span);
-  return L.divIcon({
-    className: 'pin-hit', // 48px transparent tap target
-    html: inner.outerHTML,
-    iconSize: [48, 48],
-    iconAnchor: [24, 44],
-  });
+  return L.divIcon({ className: 'pin-hit', html: inner.outerHTML, iconSize: [48, 48], iconAnchor: [24, 44] });
+}
+
+function addTiles(map, onFirstTiles) {
+  const tiles = L.tileLayer(OSM_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(map);
+  // 'tileload' fires when the first real tile image arrives ('load' can fire before any tile is requested).
+  if (onFirstTiles) tiles.once('tileload', onFirstTiles);
+  return tiles;
 }
 
 /**
- * Create the map in `el`.
+ * Create the main map in `el`.
  * Returns a small controller so the rest of the app never calls Leaflet directly.
  */
-export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZOOM, onPinTap, onMapTap, onFirstTiles } = {}) {
-  const map = L.map(el, { zoomControl: true, tap: true }).setView(center, zoom);
-
-  const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(map);
-  // 'tileload' fires when the first real tile image arrives ('load' can fire before any tile is requested).
-  if (onFirstTiles) tiles.once('tileload', onFirstTiles);
+export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZOOM, onPinTap, onMapTap, onFirstTiles, thresholds } = {}) {
+  const map = L.map(el, { zoomControl: false }).setView(center, zoom);
+  L.control.zoom({ position: 'bottomleft' }).addTo(map); // top is taken by the filter chips
+  addTiles(map, onFirstTiles);
 
   const pinLayer = L.layerGroup().addTo(map);
   const extraLayers = {};
   let youAreHere = null;
   let youAccuracy = null;
+  let tapMode = null; // when set, the next map tap goes here instead of onMapTap
+  let bandThresholds = thresholds || CONFIG.SCORE_THRESHOLDS;
 
-  if (onMapTap) map.on('click', (e) => onMapTap({ lat: e.latlng.lat, lng: e.latlng.lng }));
+  map.on('click', (e) => {
+    const point = { lat: e.latlng.lat, lng: e.latlng.lng };
+    if (tapMode) { const fn = tapMode; tapMode = null; el.classList.remove('map--picking'); fn(point); return; }
+    if (onMapTap) onMapTap(point);
+  });
 
-  /** pins: [{ id, lat, lng, score, label?, kind?: 'place'|'anchor', title }] */
+  /**
+   * pins: [{ id, lat, lng, score, label?, kind?: 'place'|'anchor', title, faded?, unconfirmed?, selected? }]
+   * Pins without coordinates are skipped.
+   */
   function setPins(pins) {
     pinLayer.clearLayers();
     for (const p of pins) {
+      if (p.lat === null || p.lat === undefined) continue;
       const kind = p.kind || 'place';
-      const band = scoreBand(p.score);
+      const band = scoreBand(p.score, bandThresholds);
       const label = kind === 'anchor' ? '⚑' : (p.label ?? (p.score === null || p.score === undefined ? '–' : String(Math.round(p.score))));
-      const m = L.marker([p.lat, p.lng], { icon: pinIcon({ band, label, kind }), title: p.title || '', keyboard: true });
+      const extraClass = [p.faded && 'pin--faded', p.unconfirmed && 'pin--unconfirmed', p.selected && 'pin--selected'].filter(Boolean).join(' ');
+      const m = L.marker([p.lat, p.lng], {
+        icon: pinIcon({ band, label, kind, extraClass }), title: p.title || '', alt: p.title || '', keyboard: true,
+        zIndexOffset: p.selected ? 1000 : 0,
+      });
       if (onPinTap) m.on('click', () => onPinTap(p));
       m.addTo(pinLayer);
     }
@@ -67,8 +83,8 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     if (extraLayers[name]) extraLayers[name].clearLayers();
     else extraLayers[name] = L.layerGroup().addTo(map);
     for (const p of pins) {
-      const m = L.marker([p.lat, p.lng], { icon: pinIcon({ band: cssKind, label: p.label || '', kind: 'place' }), title: p.title || '' });
-      m.addTo(extraLayers[name]);
+      L.marker([p.lat, p.lng], { icon: pinIcon({ band: cssKind, label: p.label || '', kind: 'place' }), title: p.title || '' })
+        .addTo(extraLayers[name]);
     }
   }
 
@@ -83,12 +99,12 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     }
   }
 
-  /** Zoom to show every pin (and the user, if known). */
+  /** Zoom to show every pin (and the user, if known and close by). */
   function fitAll(padding = 40) {
     const bounds = L.latLngBounds([]);
     pinLayer.eachLayer((m) => bounds.extend(m.getLatLng()));
     Object.values(extraLayers).forEach((g) => g.eachLayer((m) => bounds.extend(m.getLatLng())));
-    if (youAreHere) bounds.extend(youAreHere.getLatLng());
+    if (youAreHere && bounds.isValid() && bounds.pad(1).contains(youAreHere.getLatLng())) bounds.extend(youAreHere.getLatLng());
     if (bounds.isValid()) map.fitBounds(bounds, { padding: [padding, padding], maxZoom: 17 });
   }
 
@@ -96,8 +112,42 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     map.setView([point.lat, point.lng], zoomLevel ?? map.getZoom());
   }
 
-  /** Leaflet needs this after its container changes size (e.g. a panel opens). */
-  function refreshSize() { map.invalidateSize(); }
+  /** The next tap on the map calls fn({ lat, lng }) instead of the normal handler. Pass null to cancel. */
+  function pickPoint(fn) {
+    tapMode = fn;
+    el.classList.toggle('map--picking', !!fn);
+  }
 
-  return { setPins, setExtraPins, setYouAreHere, fitAll, panTo, refreshSize, countPins: () => pinLayer.getLayers().length };
+  function getCenter() {
+    const c = map.getCenter();
+    return { lat: c.lat, lng: c.lng };
+  }
+
+  return {
+    setPins, setExtraPins, setYouAreHere, fitAll, panTo, pickPoint, center: getCenter,
+    setThresholds: (t) => { bandThresholds = t; },
+    refreshSize: () => map.invalidateSize(),
+    countPins: () => pinLayer.getLayers().length,
+  };
+}
+
+/**
+ * A small map with one draggable pin, used to confirm or move a place's location.
+ * Tapping the map also moves the pin there. onMove({ lat, lng }) fires after each move.
+ */
+export function createPickerMap(el, point, { onMove, zoom = 17 } = {}) {
+  const map = L.map(el, { zoomControl: true, attributionControl: true }).setView([point.lat, point.lng], zoom);
+  addTiles(map);
+  const icon = L.divIcon({ className: 'pin-hit', html: '<div class="pin pin--picker"><span>●</span></div>', iconSize: [48, 48], iconAnchor: [24, 44] });
+  const marker = L.marker([point.lat, point.lng], { icon, draggable: true, autoPan: true, title: 'Drag to the right spot' }).addTo(map);
+  const report = () => { const ll = marker.getLatLng(); onMove?.({ lat: ll.lat, lng: ll.lng }); };
+  marker.on('dragend', report);
+  map.on('click', (e) => { marker.setLatLng(e.latlng); report(); });
+  // The sheet animates open; Leaflet needs the final size to draw tiles.
+  setTimeout(() => map.invalidateSize(), 250);
+  return {
+    getPoint: () => { const ll = marker.getLatLng(); return { lat: ll.lat, lng: ll.lng }; },
+    setPoint: (p) => { marker.setLatLng([p.lat, p.lng]); map.setView([p.lat, p.lng]); },
+    destroy: () => map.remove(),
+  };
 }

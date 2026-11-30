@@ -1,0 +1,150 @@
+// app.js: start-up, sign-in, and switching between the Map | List | Trip tabs.
+// (The Route tab arrives in Phase 5.)
+
+import { isConfigured } from './config.js';
+import { api } from './api.js';
+import { getSession, saveSession, clearSession, renderSignInButton, disableGoogleAutoSelect } from './auth.js';
+import { el, $, toast, withBusy } from './ui.js';
+import { state, on, loadSettings, loadTrips, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch } from './store.js';
+import { initMapScreen } from './map-screen.js';
+import { initListScreen } from './list-screen.js';
+import { initTripScreen } from './trip-screen.js';
+
+const TABS = ['map', 'list', 'trip'];
+let mapScreen = null;
+let screensBuilt = false;
+
+// ---------- sign-in ----------
+
+function showSignIn(message) {
+  stopLocationWatch();
+  $('#tabbar').hidden = true;
+  $('#btn-refresh').hidden = true;
+  TABS.forEach((t) => { $(`#screen-${t}`).hidden = true; });
+  const screen = $('#screen-signin');
+  screen.hidden = false;
+  const slot = el('div', { class: 'signin-slot' });
+  const msg = el('p', { class: message ? 'warn-line' : 'muted', role: message ? 'alert' : null }, message || 'Sign in with the Google account your trip owner added.');
+  screen.replaceChildren(el('div', { class: 'signin card stack' },
+    el('h1', {}, 'Rugby Trip'),
+    el('p', {}, 'Shared places, ratings and routes for match weekends.'),
+    msg, slot));
+  renderSignInButton(slot, onIdToken).catch((err) => { msg.textContent = err.message; msg.className = 'warn-line'; });
+}
+
+async function onIdToken(idToken) {
+  try {
+    saveSession(await api('login', { idToken }));
+    await startSignedIn();
+  } catch (err) {
+    console.error(err); // keeps the stack for debugging; the person sees the message
+    showSignIn(err.message);
+  }
+}
+
+async function signOut() {
+  try { await api('logout'); } catch { /* sign out locally anyway */ }
+  clearSession();
+  disableGoogleAutoSelect();
+  location.hash = '';
+  showSignIn('Signed out.');
+}
+
+// ---------- signed in ----------
+
+async function startSignedIn() {
+  $('#screen-signin').hidden = true;
+  $('#app-loading').hidden = false;
+  try {
+    state.me = await api('whoAmI');
+    await Promise.all([loadSettings(), loadTrips()]);
+    await selectTrip();
+  } finally {
+    $('#app-loading').hidden = true;
+  }
+  buildScreens();
+  $('#tabbar').hidden = false;
+  $('#btn-refresh').hidden = false;
+  startLocationWatch();
+  showTab(currentTab());
+  if (!state.trip) showTab('trip');
+}
+
+function buildScreens() {
+  if (screensBuilt) return;
+  screensBuilt = true;
+  mapScreen = initMapScreen($('#screen-map'));
+  initListScreen($('#screen-list'), {
+    onShowOnMap: (place, switchTab = true) => { if (switchTab) showTab('map'); },
+  });
+  initTripScreen($('#screen-trip'), { onSignOut: signOut });
+}
+
+function updateHeader() {
+  const t = state.trip;
+  $('#trip-title').textContent = t ? t.city : 'Rugby Trip';
+  $('#trip-sub').textContent = t ? (t.fixture || (t.startDate ? t.startDate : '')) : 'No trip selected';
+}
+
+// ---------- tabs ----------
+
+function currentTab() {
+  const h = location.hash.replace('#', '');
+  return TABS.includes(h) ? h : 'map';
+}
+
+function showTab(tab) {
+  TABS.forEach((t) => {
+    $(`#screen-${t}`).hidden = t !== tab;
+    $(`#tab-${t}`).setAttribute('aria-current', t === tab ? 'page' : 'false');
+  });
+  if (location.hash !== `#${tab}`) history.replaceState(null, '', `#${tab}`);
+  // Leaflet must re-measure when its screen becomes visible.
+  if (tab === 'map') requestAnimationFrame(() => mapScreen?.refreshSize());
+}
+
+// ---------- refresh ----------
+
+async function refresh(btn) {
+  await withBusy(btn, async () => {
+    await Promise.all([reloadPlaces(), loadSettings()]);
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!state.me) return;
+  if (document.visibilityState === 'visible') {
+    // Back from Google Maps (or the lock screen): fetch anything your mate added meanwhile.
+    reloadPlaces().catch(() => {});
+    startLocationWatch();
+  } else {
+    stopLocationWatch(); // no location use while the app is hidden
+  }
+});
+
+// ---------- start ----------
+
+async function start() {
+  window.__appStarted = true; // tells the start-up check in index.html the code loaded
+  TABS.forEach((t) => $(`#tab-${t}`).addEventListener('click', () => showTab(t)));
+  window.addEventListener('hashchange', () => { if (state.me) showTab(currentTab()); });
+  $('#btn-refresh').addEventListener('click', (e) => refresh(e.currentTarget));
+  window.addEventListener('auth-required', () => { state.me = null; showSignIn('Your session ended. Please sign in again.'); });
+  on('trip', updateHeader);
+
+  if (!isConfigured()) {
+    showSignIn('This copy of the app is not set up yet: js/config.js still needs the Apps Script URL and Client ID.');
+    return;
+  }
+  if (getSession()) {
+    try {
+      await startSignedIn();
+      return;
+    } catch (err) {
+      if (err.code !== 'AUTH_REQUIRED') toast(err.message, 'error', 8000);
+    }
+  }
+  showSignIn();
+}
+
+start();

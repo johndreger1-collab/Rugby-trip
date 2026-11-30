@@ -18,23 +18,37 @@
 // Actions that work without a session token.
 var PUBLIC_ACTIONS = { ping: true, login: true };
 
-// Action name -> function(caller, payload). Phase 0 (spike) actions only.
-// Later phases add to this map; the router itself does not change.
+// Action name -> function(caller, payload).
 // Built inside a function, not at the top level: Apps Script loads files in
-// order, so functions from Auth.gs/Geo.gs/Spike.gs do not exist yet while
-// Code.gs's top-level code runs.
+// order, so functions from the other files do not exist yet while Code.gs's
+// top-level code runs.
 function getActions_() {
   return {
+    // Auth.gs
     ping: ping,
     login: login,
     logout: logout,
     whoAmI: whoAmI,
+    // Data.gs (Phase 1)
+    getMyTrips: getMyTrips,
+    getTrip: getTrip,
+    createTrip: createTrip,
+    updateTrip: updateTrip,
+    addMember: addMember,
+    getPlaces: getPlaces,
+    savePlace: savePlace,
+    updatePlace: updatePlace,
+    getSettings: getSettings,
+    saveSettings: saveSettings,
+    // Geo.gs
+    geocodePlace: geocodePlace,
+    resolveMapsLink: resolveMapsLink,
+    // Spike.gs (Phase 0 test page; removed when the real app replaces it)
     getMarkers: spikeGetMarkers,
     writeTestRow: spikeWriteTestRow,
     poll: spikePoll,
     geocodeTest: spikeGeocodeTest,
-    walkingTimeTest: spikeWalkingTimeTest,
-    resolveMapsLink: resolveMapsLink
+    walkingTimeTest: spikeWalkingTimeTest
   };
 }
 
@@ -122,7 +136,7 @@ function withLock_(fn, timeoutMs) {
   }
 }
 
-/** Get a tab by name, creating it with a header row if missing. */
+/** Spike.gs only. Real data access goes through Data.gs. Get a tab, creating it with headers if missing. */
 function getOrCreateSheet_(name, headers) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(name);
@@ -134,10 +148,10 @@ function getOrCreateSheet_(name, headers) {
   return sh;
 }
 
-/** Read a tab into an array of objects keyed by header. One read for the whole tab. */
+/** Spike.gs only. Read a tab into an array of objects keyed by header. */
 function readRows_(sheetName) {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
-  if (!sh) throw appError_('SERVER_ERROR', 'Missing tab "' + sheetName + '". Run setupSpike() in the editor.');
+  if (!sh) throw appError_('SERVER_ERROR', 'Missing tab "' + sheetName + '". Run setupSpike() and initSpreadsheet() in the editor.');
   var values = sh.getDataRange().getValues();
   var headers = values.shift() || [];
   return values.map(function (row) {
