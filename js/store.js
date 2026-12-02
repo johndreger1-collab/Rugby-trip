@@ -16,6 +16,7 @@ export const ALL_CATEGORIES = [...FILTER_CATEGORIES, 'Anchor'];
 
 const TRIP_KEY = 'rt.tripId';
 const FILTER_KEY = 'rt.filters';
+const VIEW_KEY = 'rt.scoreView';
 
 export const state = {
   me: null,            // { email, displayName, isAppOwner }
@@ -23,6 +24,8 @@ export const state = {
   trips: [],           // getMyTrips
   trip: null,          // getTrip (with members)
   places: [],          // getPlaces (with derived status / scores)
+  criteria: {},        // getCriteria: { Pub: [{ key, label, weight }], ... }
+  scoreView: loadSaved(VIEW_KEY, 'both'), // which score drives pins and the list: both | mine | mate
   placesLoadedAt: null,
   filters: { categories: new Set(loadSaved(FILTER_KEY, [])) },
   sort: 'score',       // list sort: score | distance | status | name
@@ -59,6 +62,48 @@ export function thresholds() {
 export async function loadSettings() {
   state.settings = await api('getSettings');
   emit('settings');
+}
+
+export async function loadCriteria() {
+  state.criteria = await api('getCriteria', {});
+  emit('criteria');
+}
+
+// ---------- scores: Mine / Mate / Both ----------
+
+const me = () => (state.me?.email || '').toLowerCase();
+
+/** My latest per-person entry for a place, or null. */
+export function myEntry(p) {
+  return (p.personScores || []).find((s) => s.email.toLowerCase() === me()) || null;
+}
+
+/** The score the current view shows: blended (Both), mine (Mine) or the others' mean (Mate). */
+export function displayedScore(p) {
+  if (state.scoreView === 'mine') return myEntry(p)?.score ?? null;
+  if (state.scoreView === 'mate') {
+    const others = (p.personScores || []).filter((s) => s.email.toLowerCase() !== me() && s.score !== null).map((s) => s.score);
+    return others.length ? Math.round(others.reduce((a, b) => a + b, 0) / others.length) : null;
+  }
+  return p.blendedScore;
+}
+
+/** Label for the "Mate" option: your mate's name when there are two of you, else "Others". */
+export function mateLabel() {
+  const others = (state.trip?.members || []).filter((m) => m.email.toLowerCase() !== me());
+  return others.length === 1 ? others[0].displayName : 'Others';
+}
+
+export function setScoreView(view) {
+  state.scoreView = view;
+  save(VIEW_KEY, view);
+  emit('filters');
+}
+
+/** Mean "desire to try" (1-4) across members, or null. */
+export function desireAverage(p) {
+  const vals = Object.values(p.desireToTry || {}).map(Number).filter((n) => n >= 1 && n <= 4);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
 // ---------- trips ----------

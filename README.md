@@ -1,5 +1,34 @@
 # Rugby Trip Companion
 
+## Phase 3 update (ratings)
+
+**A. Apps Script.** Allow about 5 minutes.
+
+1. Replace the contents of **`Data`**, **`Code`** and **`Tests`** with the new `backend/Data.gs`, `Code.gs` and `Tests.gs`. `Auth`, `Geo` and `Spike` are unchanged.
+2. Save. Run **testAll**: every line should say `PASS` (about 95 checks).
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. GitHub.** As before: unzip, select everything inside `rugby-trip-app`, **Add file → Upload files**, commit. There's no `config.js` in the zip.
+
+**C. Check it on both phones.** The top bar should show **v7**.
+
+| Check | Expect |
+|---|---|
+| Open a pub → **★ Rate** | 10 questions from the Criteria tab, each with 1 Poor / 2 OK / 3 Good / 4 Great / Skip. The score at the top updates as you tap |
+| Answer 3 questions, skip the rest | The score uses only the 3 you answered. "Noise comfort" says 4 = easy to talk |
+| Would you go back? / Pint price / Notes → Save | "Saved: your score N". The card shows your line: score · go back · pint £ · "note". Status turns **Been** |
+| Your mate rates the same pub | After ↻ on your phone: both lines, and the big number is the average of the two |
+| Your scores 30+ apart | **⚡ Split decision** on the card, and "⚡ split" in the list |
+| **Both / Mine / (mate's name)** chips | Pins and list badges switch between the average, your score and your mate's. Map and List stay in sync |
+| **★ Edit my rating** | Your answers are filled in. Change one → Save correction. Your score updates; it replaces your earlier rating of that visit |
+| **＋ New visit** | A blank form for a second visit. Your latest visit becomes your score |
+| An unvisited place → **Want to try? 1–4** | Tap a number (tap again to clear). Its grey pin shows the group's average |
+| Stadium / station | No Rate button |
+
+**Changing the questions:** edit the **Criteria** tab. Change a Label or Weight, set Active to FALSE to hide a question, or add a row (Category, CriterionKey, Label, Weight, TRUE, SortOrder). The app picks up changes within about 5 minutes, or after an app reload.
+
+---
+
 ## Phase 2 update (map, list, places)
 
 The site's front page is now the real app. The spike test page moves to `spike.html`, and the Trip tab links to it under "Diagnostics".
@@ -179,9 +208,10 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/map-screen.js` | Map screen: pins, filters, ＋ Add place, locate |
 | `js/list-screen.js` | List screen: sorting and filters |
 | `js/trip-screen.js` | Trip screen: details, members, switch/create trip, sign out |
-| `js/filters.js` | Category chip row shared by Map and List |
-| `js/place-card.js` | Place card (Go, View in Google Maps, Edit, Move pin) and score badge |
+| `js/filters.js` | Both / Mine / Mate switch and category chips, shared by Map and List |
+| `js/place-card.js` | Place card (Rate, Go, View in Google Maps, Edit, Move pin, Want to try) and score badge |
 | `js/place-form.js` | Add place three ways, edit details, move pin |
+| `js/rate-form.js` | Rating form built from the Criteria tab, with live score |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |

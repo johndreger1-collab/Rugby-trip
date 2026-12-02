@@ -660,7 +660,10 @@ function getPlaces(caller, payload) {
     var ratings = latest[r.PlaceID] || {};
     p.personScores = Object.keys(ratings).map(function (e) {
       var rt = ratings[e];
-      return { email: e, displayName: names[e] || e.split('@')[0], score: rt.PersonScore, wouldReturn: rt.WouldReturn, visitTimestamp: rt.VisitTimestamp };
+      return {
+        email: e, displayName: names[e] || e.split('@')[0], score: rt.PersonScore, wouldReturn: rt.WouldReturn,
+        pintPrice: rt.PintPrice, notes: rt.Notes, visitTimestamp: rt.VisitTimestamp, ratingId: rt.RatingID
+      };
     });
     var scores = p.personScores.map(function (s) { return s.score; }).filter(function (s) { return s !== null; });
     p.blendedScore = scores.length ? Math.round(scores.reduce(function (a, b) { return a + b; }, 0) / scores.length) : null;
@@ -715,6 +718,145 @@ function updatePlace(caller, p) {
   });
   invalidatePlaces_(saved.TripID);
   return placeOut_(saved);
+}
+
+// ---------------------------------------------------------------- criteria and ratings
+
+var WOULD_RETURN = ['Yes', 'No', 'Maybe'];
+var CRITERIA_CACHE_SECONDS = 300;
+
+/** Active criteria, grouped by category and sorted: { Pub: [{ key, label, weight }], ... } */
+function activeCriteria_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('criteria');
+  if (hit) return JSON.parse(hit);
+  var out = {};
+  table_('Criteria').rows
+    .filter(function (c) { return c.Active && c.CriterionKey; })
+    .sort(function (a, b) { return (a.SortOrder || 0) - (b.SortOrder || 0); })
+    .forEach(function (c) {
+      (out[c.Category] = out[c.Category] || []).push({
+        key: c.CriterionKey, label: c.Label || c.CriterionKey, weight: c.Weight === null ? 1 : c.Weight
+      });
+    });
+  cache.put('criteria', JSON.stringify(out), CRITERIA_CACHE_SECONDS);
+  return out;
+}
+
+/**
+ * Action: the rating form's questions. Payload { category } for one category,
+ * or {} for all of them (the app loads them all once at start-up).
+ */
+function getCriteria(caller, payload) {
+  var all = activeCriteria_();
+  if (payload && payload.category) return all[oneOf_(payload.category, PLACE_CATEGORIES, 'Category', true)] || [];
+  return all;
+}
+
+/**
+ * Section 4.2: weighted average of the answered criteria (1-4), converted to 0-100.
+ * Skipped (null) criteria and zero weights are left out. All skipped -> null.
+ */
+function personScore_(scores, criteria) {
+  var sum = 0, weights = 0;
+  criteria.forEach(function (c) {
+    var v = scores[c.key];
+    if (v === null || v === undefined || !(c.weight > 0)) return;
+    sum += v * c.weight;
+    weights += c.weight;
+  });
+  if (!weights) return null;
+  return Math.round(((sum / weights - 1) / 3) * 100);
+}
+
+function ratingOut_(r, names) {
+  return {
+    ratingId: r.RatingID, placeId: r.PlaceID, email: r.UserEmail,
+    displayName: (names && names[r.UserEmail.toLowerCase()]) || r.UserEmail.split('@')[0],
+    visitTimestamp: r.VisitTimestamp, scores: r.ScoresJSON || {}, personScore: r.PersonScore,
+    wouldReturn: r.WouldReturn, pintPrice: r.PintPrice, notes: r.Notes, createdAt: r.CreatedAt
+  };
+}
+
+/**
+ * Action: save my rating of a place. Always appends a row (two people never
+ * overwrite each other). To correct a rating, send the visitTimestamp of the
+ * visit being corrected: the newer row for that visit wins. Leave it out for
+ * a new visit (now).
+ * Payload { placeId, scores: { key: 1-4 | null }, wouldReturn?, pintPrice?, notes?, visitTimestamp? }
+ */
+function saveRating(caller, r) {
+  var placeId = str_(r.placeId, 60, true, 'placeId');
+  var place = table_('Places').rows.filter(function (p) { return p.PlaceID === placeId; })[0];
+  if (!place) throw appError_('NOT_FOUND', 'Place not found.');
+  requireMember_(caller, place.TripID);
+  if (place.Category === 'Anchor') throw appError_('VALIDATION', 'Landmarks (stadium, stations, lodging) are not rated.');
+
+  var criteria = activeCriteria_()[place.Category] || [];
+  var allowed = criteria.map(function (c) { return c.key; });
+  var input = r.scores && typeof r.scores === 'object' ? r.scores : {};
+  var scores = {};
+  Object.keys(input).forEach(function (k) {
+    if (allowed.indexOf(k) === -1) throw appError_('VALIDATION', 'Unknown question "' + String(k).slice(0, 40) + '" for ' + place.Category + '.');
+    var v = input[k];
+    scores[k] = v === null || v === '' || v === undefined ? null : num_(v, 1, 4, 'Score for ' + k);
+    if (scores[k] !== null && Math.round(scores[k]) !== scores[k]) throw appError_('VALIDATION', 'Scores are whole numbers 1-4.');
+  });
+  allowed.forEach(function (k) { if (!has_(scores, k)) scores[k] = null; }); // unanswered = skip
+
+  var wouldReturn = oneOf_(r.wouldReturn, WOULD_RETURN, 'Would return', false);
+  var pint = r.pintPrice === undefined || r.pintPrice === null || r.pintPrice === '' ? null : num_(r.pintPrice, 0, 100, 'Pint price');
+  if (pint !== null && place.Category !== 'Pub') pint = null; // section 4.2: pubs only
+  var now = new Date().toISOString();
+  var rec = {
+    RatingID: Utilities.getUuid(), PlaceID: placeId, TripID: place.TripID, UserEmail: caller.email.toLowerCase(),
+    VisitTimestamp: r.visitTimestamp ? dateTime_(r.visitTimestamp, 'Visit time') : now,
+    ScoresJSON: scores, PersonScore: personScore_(scores, criteria), WouldReturn: wouldReturn,
+    PintPrice: pint === null ? null : Math.round(pint * 100) / 100,
+    Notes: str_(r.notes, 1000, false, 'Notes'), CreatedAt: now
+  };
+  withLock_(function () { appendRecords_('Ratings', [rec]); });
+  invalidatePlaces_(place.TripID);
+  return ratingOut_(rec, null);
+}
+
+/** Action: every rating row for a place (all visits, all members), newest first. */
+function getRatings(caller, payload) {
+  var placeId = str_(payload.placeId, 60, true, 'placeId');
+  var place = table_('Places').rows.filter(function (p) { return p.PlaceID === placeId; })[0];
+  if (!place) throw appError_('NOT_FOUND', 'Place not found.');
+  requireMember_(caller, place.TripID);
+  var names = {};
+  tripMembers_(place.TripID).forEach(function (m) { names[m.Email.toLowerCase()] = m.DisplayName; });
+  return table_('Ratings').rows.filter(function (r) { return r.PlaceID === placeId; })
+    .sort(function (a, b) { return String(b.VisitTimestamp + b.CreatedAt).localeCompare(String(a.VisitTimestamp + a.CreatedAt)); })
+    .map(function (r) { return ratingOut_(r, names); });
+}
+
+/**
+ * Action: set (1-4) or clear (null) MY "desire to try" for a place (section 4.5).
+ * Only the caller's own entry in the DesireToTry map changes, under the lock.
+ */
+function setDesireToTry(caller, payload) {
+  var placeId = str_(payload.placeId, 60, true, 'placeId');
+  var v = payload.value === null || payload.value === '' || payload.value === undefined ? null : num_(payload.value, 1, 4, 'Desire to try');
+  if (v !== null && Math.round(v) !== v) throw appError_('VALIDATION', 'Desire to try is a whole number 1-4.');
+  var saved;
+  withLock_(function () {
+    fresh_('Places');
+    var rec = table_('Places').rows.filter(function (p) { return p.PlaceID === placeId; })[0];
+    if (!rec) throw appError_('NOT_FOUND', 'Place not found.');
+    requireMember_(caller, rec.TripID);
+    var map = rec.DesireToTry && typeof rec.DesireToTry === 'object' ? rec.DesireToTry : {};
+    if (v === null) delete map[caller.email.toLowerCase()];
+    else map[caller.email.toLowerCase()] = v;
+    rec.DesireToTry = map;
+    // Not a content edit, so UpdatedAt (the stale-edit guard) is left alone.
+    updateRecord_('Places', rec);
+    saved = rec;
+  });
+  invalidatePlaces_(saved.TripID);
+  return { placeId: placeId, desireToTry: saved.DesireToTry };
 }
 
 // ---------------------------------------------------------------- test-only helper

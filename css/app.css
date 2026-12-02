@@ -49,7 +49,7 @@ html { scroll-padding-top: calc(var(--appbar-h) + 8px); scroll-padding-bottom: c
   position: absolute; z-index: 500; left: 0; right: 0; top: 0; padding: 8px 8px 0;
   pointer-events: none;
 }
-.map-filters .chips { pointer-events: auto; }
+.map-filters .chips, .map-filters .filter-bar { pointer-events: auto; } /* the strip scrolls sideways; the map below stays tappable */
 
 .fabs {
   position: absolute; z-index: 500; right: 12px; bottom: 16px; display: flex; flex-direction: column;
@@ -224,3 +224,37 @@ details.card > summary { min-height: var(--tap); display: flex; align-items: cen
 .toasts { top: calc(var(--appbar-h) + env(safe-area-inset-top) + 8px); bottom: auto; } /* top: never covers cards, sheets or buttons */
 .leaflet-bottom.leaflet-left { margin-bottom: 4px; }
 .stack > .field, .stack-sm > .field { margin-top: 0; }
+
+/* ---------- Phase 3: ratings ---------- */
+.filter-bar { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; padding-bottom: 6px; }
+.filter-bar::-webkit-scrollbar { display: none; }
+.filter-bar > .chips { overflow: visible; padding-bottom: 0; flex: none; }
+.chips--view { padding-right: 10px; border-right: 2px solid var(--border); }
+.chips--view .chip-btn[aria-pressed="true"]::before { content: ""; }
+
+.live-score {
+  position: sticky; top: -14px; z-index: 2; display: flex; align-items: center; gap: 14px;
+  margin: -14px -18px 0; padding: 12px 18px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.live-score__text { font-weight: 600; }
+.q { border: 0; margin: 0; padding: 0; min-width: 0; }
+.q legend { font-weight: 700; margin-bottom: 6px; padding: 0; }
+.q-row { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 6px; }
+.q-btn {
+  min-height: 52px; padding: 4px 2px; border-radius: 10px; border: 2px solid var(--border); background: var(--bg); color: var(--text);
+  display: grid; place-items: center; align-content: center; gap: 1px; font: 600 14px/1.1 inherit; cursor: pointer; touch-action: manipulation;
+}
+.q-btn__num { font-size: 18px; font-weight: 800; }
+.q-btn--skip { padding: 4px 12px; color: var(--muted); }
+.q-btn[aria-checked="true"] { background: var(--brand); border-color: var(--brand); color: var(--brand-text); }
+.q-btn--skip[aria-checked="true"] { background: var(--pending-bg); border-color: var(--muted); color: var(--text); }
+
+.person-score { display: block; }
+.person-note { display: block; font-style: italic; color: var(--muted); overflow-wrap: anywhere; }
+.desire { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.desire__label { font-weight: 700; margin-right: 4px; }
+.desire__btn {
+  width: 48px; height: 48px; border-radius: 50%; border: 2px solid var(--border); background: var(--bg); color: var(--text);
+  font: 800 18px/1 inherit; cursor: pointer; touch-action: manipulation;
+}
+.desire__btn[aria-pressed="true"] { background: var(--pin-unrated); border-color: var(--pin-unrated); color: #fff; }

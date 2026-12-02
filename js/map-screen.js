@@ -2,7 +2,7 @@
 // a "you are here" dot, and the + Add place / locate buttons.
 
 import { el, toast } from './ui.js';
-import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch } from './store.js';
+import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage } from './store.js';
 import { createMap } from './map.js';
 import { openPlaceCard } from './place-card.js';
 import { openAddPlace, cancelDropPin } from './place-form.js';
@@ -44,15 +44,18 @@ export function initMapScreen(root) {
   function render() {
     map.setThresholds(thresholds());
     const places = filteredPlaces();
-    map.setPins(places.map((p) => ({
-      id: p.placeId, lat: p.lat, lng: p.lng, score: p.blendedScore, title: p.name,
+    map.setPins(places.map((p) => {
+      const score = displayedScore(p);
+      return {
+      id: p.placeId, lat: p.lat, lng: p.lng, score, title: p.name,
       kind: p.category === 'Anchor' ? 'anchor' : 'place',
-      // Unrated pins show the group's average "desire to try" when set (Phase 3 adds the input).
-      label: p.blendedScore === null ? desireLabel(p) : undefined,
+      // Unrated (grey) pins show the group's average "desire to try" (1-4) when set.
+      label: score === null ? desireLabel(p) : undefined,
       faded: p.status === 'Skipped',
       unconfirmed: !p.coordConfirmed,
       selected: p.placeId === selectedId,
-    })));
+      };
+    }));
     const mapped = state.places.filter(hasCoords).length;
     empty.hidden = !!mapped || !state.trip;
     empty.replaceChildren(el('p', {}, state.places.length
@@ -78,7 +81,6 @@ export function initMapScreen(root) {
 }
 
 function desireLabel(p) {
-  const vals = Object.values(p.desireToTry || {}).map(Number).filter((n) => n >= 1 && n <= 4);
-  if (!vals.length) return '–';
-  return (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1).replace(/\.0$/, '');
+  const avg = desireAverage(p);
+  return avg === null ? '–' : avg.toFixed(1).replace(/\.0$/, '');
 }

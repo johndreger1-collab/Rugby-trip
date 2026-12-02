@@ -5,7 +5,7 @@ import { isConfigured } from './config.js';
 import { api } from './api.js';
 import { getSession, saveSession, clearSession, renderSignInButton, disableGoogleAutoSelect } from './auth.js';
 import { el, $, toast, withBusy } from './ui.js';
-import { state, on, loadSettings, loadTrips, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch } from './store.js';
+import { state, on, loadSettings, loadTrips, loadCriteria, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch } from './store.js';
 import { initMapScreen } from './map-screen.js';
 import { initListScreen } from './list-screen.js';
 import { initTripScreen } from './trip-screen.js';
@@ -57,7 +57,7 @@ async function startSignedIn() {
   $('#app-loading').hidden = false;
   try {
     state.me = await api('whoAmI');
-    await Promise.all([loadSettings(), loadTrips()]);
+    await Promise.all([loadSettings(), loadTrips(), loadCriteria()]);
     await selectTrip();
   } finally {
     $('#app-loading').hidden = true;
@@ -107,7 +107,7 @@ function showTab(tab) {
 
 async function refresh(btn) {
   await withBusy(btn, async () => {
-    await Promise.all([reloadPlaces(), loadSettings()]);
+    await Promise.all([reloadPlaces(), loadSettings(), loadCriteria()]);
   });
 }
 

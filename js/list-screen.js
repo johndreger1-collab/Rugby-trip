@@ -1,7 +1,7 @@
 // list-screen.js: the same places as the map, as a sortable list with the same filters.
 
 import { el, field } from './ui.js';
-import { state, on, filteredPlaces, walkLabel, distanceMeters, hasCoords, CATEGORY_LABELS } from './store.js';
+import { state, on, filteredPlaces, walkLabel, distanceMeters, hasCoords, CATEGORY_LABELS, displayedScore } from './store.js';
 import { openPlaceCard, scoreBadge, statusChip } from './place-card.js';
 import { filterBar } from './filters.js';
 import { ESTIMATE_NOTE } from './geo.js';
@@ -9,7 +9,7 @@ import { ESTIMATE_NOTE } from './geo.js';
 const STATUS_ORDER = { Want: 0, Been: 1, Skipped: 2 };
 
 const SORTS = {
-  score: (a, b) => (b.blendedScore ?? -1) - (a.blendedScore ?? -1) || a.name.localeCompare(b.name),
+  score: (a, b) => (displayedScore(b) ?? -1) - (displayedScore(a) ?? -1) || a.name.localeCompare(b.name),
   distance: (a, b) => (distanceMeters(a) ?? Infinity) - (distanceMeters(b) ?? Infinity) || a.name.localeCompare(b.name),
   status: (a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name),
   name: (a, b) => a.name.localeCompare(b.name),

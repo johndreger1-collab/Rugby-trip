@@ -2,14 +2,22 @@
 // Both rows stay in sync because they read and write the same state.
 
 import { el, chipGroup } from './ui.js';
-import { state, on, setCategoryFilter, FILTER_CATEGORIES, CATEGORY_LABELS } from './store.js';
+import { state, on, setCategoryFilter, setScoreView, mateLabel, FILTER_CATEGORIES, CATEGORY_LABELS } from './store.js';
 
-/** A chip row. No chips selected = show everything. */
+/** The Both / Mine / Mate switch, then the category chips (none selected = show everything). */
 export function filterBar() {
   const wrap = el('div', { class: 'filter-bar' });
   const render = () => {
     const selected = new Set(state.filters.categories);
-    wrap.replaceChildren(chipGroup({
+    const view = chipGroup({
+      label: 'Whose scores',
+      multi: false,
+      selected: new Set([state.scoreView]),
+      options: [{ value: 'both', label: 'Both' }, { value: 'mine', label: 'Mine' }, { value: 'mate', label: mateLabel() }],
+      onChange: (set) => setScoreView([...set][0]),
+    });
+    view.classList.add('chips--view');
+    wrap.replaceChildren(view, chipGroup({
       label: 'Filter by category',
       selected,
       options: FILTER_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })),
@@ -17,6 +25,7 @@ export function filterBar() {
     }));
   };
   on('filters', render);
+  on('trip', render); // the mate's name can change with the trip
   render();
   return wrap;
 }

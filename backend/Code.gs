@@ -38,6 +38,10 @@ function getActions_() {
     getPlaces: getPlaces,
     savePlace: savePlace,
     updatePlace: updatePlace,
+    getCriteria: getCriteria,
+    saveRating: saveRating,
+    getRatings: getRatings,
+    setDesireToTry: setDesireToTry,
     getSettings: getSettings,
     saveSettings: saveSettings,
     // Geo.gs

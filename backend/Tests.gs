@@ -7,6 +7,7 @@
 function testAll() {
   testConfig();
   testPhase1();
+  testPhase3();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -154,6 +155,82 @@ function testPhase1() {
     check_('derived: SKIP check-in is Skipped', p2.status === 'Skipped');
   } catch (e) {
     check_('testPhase1 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Phase 3: criteria, weighted scores with skips, corrections, split flag, desire to try. */
+function testPhase3() {
+  var owner = { email: 'owner3@test.invalid', displayName: 'Owner' };
+  var mate = { email: 'mate3@test.invalid', displayName: 'Mate' };
+  var stranger = { email: 'stranger3@test.invalid', displayName: 'Stranger' };
+  var tripId = null;
+  try {
+    // Pure scoring rules (section 4.2)
+    var c = [{ key: 'a', weight: 1 }, { key: 'b', weight: 2 }, { key: 'c', weight: 1 }];
+    check_('score: all Great = 100', personScore_({ a: 4, b: 4, c: 4 }, c) === 100);
+    check_('score: all Poor = 0', personScore_({ a: 1, b: 1, c: 1 }, c) === 0);
+    check_('score: skips are left out', personScore_({ a: 4, b: null, c: null }, c) === 100);
+    check_('score: weights count (a=1,b=4x2 -> avg 3 -> 67)', personScore_({ a: 1, b: 4, c: null }, c) === 67);
+    check_('score: everything skipped = no score', personScore_({ a: null, b: null, c: null }, c) === null);
+
+    var crit = getCriteria(owner, {});
+    check_('criteria: Pub has 10 questions, Anchor none', crit.Pub.length === 10 && !crit.Anchor);
+    check_('criteria: noise is "Noise comfort"', crit.Pub.some(function (q) { return q.key === 'noise' && q.label === 'Noise comfort'; }));
+    check_('criteria: one category', getCriteria(owner, { category: 'Grab_and_Go' }).length === 4);
+
+    var trip = createTrip(owner, { city: 'Edinburgh' });
+    tripId = trip.tripId;
+    addMember(owner, { tripId: tripId, email: mate.email, displayName: 'Mate' });
+    var pub = savePlace(owner, { tripId: tripId, name: 'Test Pub', category: 'Pub', lat: 55.95, lng: -3.19 });
+    var cafe = savePlace(owner, { tripId: tripId, name: 'Test Cafe', category: 'Restaurant' });
+    var ground = savePlace(owner, { tripId: tripId, name: 'Test Ground', category: 'Anchor' });
+
+    expectError_('rating: stranger blocked', 'NOT_A_MEMBER', function () { saveRating(stranger, { placeId: pub.placeId, scores: {} }); });
+    expectError_('rating: landmarks not rated', 'VALIDATION', function () { saveRating(owner, { placeId: ground.placeId, scores: {} }); });
+    expectError_('rating: unknown question', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { food: 3 } }); });
+    expectError_('rating: 5 is out of range', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { value: 5 } }); });
+    expectError_('rating: halves not allowed', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { value: 2.5 } }); });
+    expectError_('rating: bad would-return', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: {}, wouldReturn: 'Never' }); });
+
+    var r1 = saveRating(owner, { placeId: pub.placeId, scores: { guinness_temp: 4, value: 2, music: null }, wouldReturn: 'Yes', pintPrice: 5.8, notes: 'Cold pint' });
+    check_('rating: skips left out (avg 3 -> 67)', r1.personScore === 67, 'got ' + r1.personScore);
+    check_('rating: unanswered stored as skip', r1.scores.service === null && Object.keys(r1.scores).length === 10);
+    check_('rating: pint price kept for pubs', r1.pintPrice === 5.8);
+    var rc = saveRating(owner, { placeId: cafe.placeId, scores: { food: 3 }, pintPrice: 6 });
+    check_('rating: pint price dropped for non-pubs', rc.pintPrice === null);
+
+    // Correct the same visit: the newer row for that visit wins.
+    Utilities.sleep(5);
+    saveRating(owner, { placeId: pub.placeId, visitTimestamp: r1.visitTimestamp, scores: { guinness_temp: 4, value: 4 }, wouldReturn: 'Yes' });
+    var mateRating = saveRating(mate, { placeId: pub.placeId, scores: { guinness_temp: 2, value: 3 }, wouldReturn: 'Maybe' });
+    var p = getPlaces(mate, { tripId: tripId }).filter(function (x) { return x.placeId === pub.placeId; })[0];
+    var mine = p.personScores.filter(function (s) { return s.email === owner.email; })[0];
+    check_('correction replaces the score for that visit (100)', mine.score === 100, 'got ' + mine.score);
+    check_('blended = mean(100, 50) = 75', p.blendedScore === 75, 'got ' + p.blendedScore);
+    check_('split flag at 50-point gap', p.split === true);
+    check_('rated place is Been', p.status === 'Been');
+    check_('person entry carries would-return', mine.wouldReturn === 'Yes');
+    check_('getRatings: all 3 rows for the pub', getRatings(owner, { placeId: pub.placeId }).length === 3);
+    check_('mate score 50', mateRating.personScore === 50);
+
+    // All skipped: Been, but no score.
+    var cafeAll = saveRating(mate, { placeId: cafe.placeId, scores: {} });
+    check_('all skipped: no person score', cafeAll.personScore === null);
+
+    // Desire to try: per person, no overwriting, does not touch UpdatedAt.
+    var before = getPlaces(owner, { tripId: tripId }).filter(function (x) { return x.placeId === ground.placeId; })[0].updatedAt;
+    setDesireToTry(owner, { placeId: ground.placeId, value: 3 });
+    var d = setDesireToTry(mate, { placeId: ground.placeId, value: 4 });
+    check_('desire: both kept', d.desireToTry[owner.email] === 3 && d.desireToTry[mate.email] === 4);
+    d = setDesireToTry(owner, { placeId: ground.placeId, value: null });
+    check_('desire: clearing mine keeps mate\'s', !(owner.email in d.desireToTry) && d.desireToTry[mate.email] === 4);
+    var after = getPlaces(owner, { tripId: tripId }).filter(function (x) { return x.placeId === ground.placeId; })[0];
+    check_('desire: UpdatedAt unchanged, value visible in getPlaces', after.updatedAt === before && after.desireToTry[mate.email] === 4);
+    expectError_('desire: 0 not allowed', 'VALIDATION', function () { setDesireToTry(owner, { placeId: ground.placeId, value: 0 }); });
+  } catch (e) {
+    check_('testPhase3 crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }
