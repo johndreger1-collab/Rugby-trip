@@ -8,6 +8,7 @@ function testAll() {
   testConfig();
   testPhase1();
   testPhase3();
+  testPhase4();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -231,6 +232,61 @@ function testPhase3() {
     expectError_('desire: 0 not allowed', 'VALIDATION', function () { setDesireToTry(owner, { placeId: ground.placeId, value: 0 }); });
   } catch (e) {
     check_('testPhase3 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Phase 4: check-ins, undo, derived status, poll versions. */
+function testPhase4() {
+  var owner = { email: 'owner4@test.invalid', displayName: 'Owner' };
+  var mate = { email: 'mate4@test.invalid', displayName: 'Mate' };
+  var stranger = { email: 'stranger4@test.invalid', displayName: 'Stranger' };
+  var tripId = null;
+  try {
+    var trip = createTrip(owner, { city: 'Edinburgh' });
+    tripId = trip.tripId;
+    addMember(owner, { tripId: tripId, email: mate.email, displayName: 'Mate' });
+    var pub = savePlace(owner, { tripId: tripId, name: 'Check Pub', category: 'Pub', lat: 55.95, lng: -3.19 });
+    var bar = savePlace(owner, { tripId: tripId, name: 'Check Bar', category: 'Cocktails', lat: 55.951, lng: -3.191 });
+    var statusOf = function (id) { return getPlaces(owner, { tripId: tripId }).filter(function (p) { return p.placeId === id; })[0].status; };
+
+    var v0 = poll(owner, { tripId: tripId }).version;
+    expectError_('check-in: stranger blocked', 'NOT_A_MEMBER', function () { addCheckIn(stranger, { tripId: tripId, type: 'PINT' }); });
+    expectError_('check-in: bad type', 'VALIDATION', function () { addCheckIn(owner, { tripId: tripId, type: 'BEER' }); });
+    expectError_('check-in: ARRIVE needs a place', 'VALIDATION', function () { addCheckIn(owner, { tripId: tripId, type: 'ARRIVE' }); });
+    expectError_('check-in: bad mood', 'VALIDATION', function () { addCheckIn(owner, { tripId: tripId, type: 'MOOD', value: 'Steaming' }); });
+
+    var arrive = addCheckIn(owner, { tripId: tripId, type: 'ARRIVE', placeId: pub.placeId, lat: 55.95, lng: -3.19 });
+    check_('ARRIVE makes the place Been', statusOf(pub.placeId) === 'Been');
+    var v1 = poll(mate, { tripId: tripId }).version;
+    check_('poll version changes after a check-in', v1 !== v0);
+    addCheckIn(mate, { tripId: tripId, type: 'PINT', placeId: pub.placeId });
+    addCheckIn(mate, { tripId: tripId, type: 'MOOD', value: 'Feeling it' });
+    var skip = addCheckIn(mate, { tripId: tripId, type: 'SKIP', placeId: bar.placeId });
+    check_('SKIP makes the place Skipped', statusOf(bar.placeId) === 'Skipped');
+
+    expectError_('undo: not your check-in', 'VALIDATION', function () { addCheckIn(owner, { tripId: tripId, type: 'UNDO', value: skip.checkInId }); });
+    addCheckIn(mate, { tripId: tripId, type: 'UNDO', value: skip.checkInId });
+    check_('undoing SKIP returns the place to Want', statusOf(bar.placeId) === 'Want');
+    expectError_('undo: twice', 'VALIDATION', function () { addCheckIn(mate, { tripId: tripId, type: 'UNDO', value: skip.checkInId }); });
+    addCheckIn(owner, { tripId: tripId, type: 'UNDO', value: arrive.checkInId });
+    check_('undoing ARRIVE returns the place to Want', statusOf(pub.placeId) === 'Want');
+
+    var all = getCheckIns(owner, { tripId: tripId });
+    check_('getCheckIns: 6 rows, oldest first', all.length === 6 && all[0].type === 'ARRIVE');
+    var since = poll(owner, { tripId: tripId, sinceIso: all[2].timestamp });
+    var ids = since.checkIns.map(function (c) { return c.checkInId; });
+    check_('poll: every check-in from sinceIso on, none earlier',
+      all.slice(3).every(function (c) { return ids.indexOf(c.checkInId) !== -1; }) &&
+      since.checkIns.every(function (c) { return c.timestamp >= all[2].timestamp; }));
+    var v2 = since.version;
+    check_('poll version stable without writes', poll(owner, { tripId: tripId }).version === v2);
+    setDesireToTry(owner, { placeId: bar.placeId, value: 2 });
+    check_('desire change bumps version', poll(owner, { tripId: tripId }).version !== v2);
+    expectError_('poll: stranger blocked', 'NOT_A_MEMBER', function () { poll(stranger, { tripId: tripId }); });
+  } catch (e) {
+    check_('testPhase4 crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }

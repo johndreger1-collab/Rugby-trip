@@ -1,5 +1,36 @@
 # Rugby Trip Companion
 
+## Phase 4 update (live sync, nearby, check-ins)
+
+**A. Apps Script.** Allow about 5 minutes.
+
+1. Replace the contents of **`Data`**, **`Code`** and **`Tests`** with the new `backend/Data.gs`, `Code.gs` and `Tests.gs`. `Auth`, `Geo` and `Spike` are unchanged.
+2. Save. Run **testAll**: every line should say `PASS` (about 110 checks).
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. GitHub.** As before: unzip, select everything inside `rugby-trip-app`, **Add file → Upload files**, commit. There's no `config.js` in the zip.
+
+**C. Check it on both phones.** The top bar should show **v8**.
+
+| Check | Expect |
+|---|---|
+| **Want to try?** (fixes the Phase 3 lag) | The number lights up as soon as you tap. Tap several quickly: the last one sticks. Saving happens in the background |
+| Phone A adds a place, or rates, or checks in | It appears on phone B **within about 20 seconds**, without tapping ↻ |
+| Card → **✓ Mark Been** | The status turns Been at once. The toast has **Undo** |
+| Card → **✗ Skip** | The status is Skipped, and the pin and row fade. **↺ Undo skip** on the card brings it back |
+| Chips **📍 ~5 / ~10 / ~15 min** | Only places within that estimated walk. The List sorts nearest first; the Map shows a dashed circle around you. **Anywhere** turns it off |
+| Map → **✓ Check in** | Your nearest places at the top. Tap one to check in. Below: **+Pint / +Whisky / +Other / +Food**, and your mood |
+| **Trip** tab → Drinks, food and mood | Both of you: tonight's counts, the last drink ("25 min ago") and mood. Your mate's taps show up within about 20 seconds |
+| Any tap you regret | The toast's **Undo**. Nothing is ever deleted: an undo is a new row that cancels the old one |
+| Airplane mode for a minute | **⚠ Offline, retrying** in the top bar. It clears when you're back online |
+| Switch to another app | The app stops refreshing until you come back, then refreshes at once |
+
+**How the 20-second refresh works:** while the app is open and on screen, each phone makes one small "anything new?" call every `RefreshSeconds` (Settings tab, default 20). The places only reload when something actually changed. For two phones over an 8-hour day that's about 3,000 calls each, well within the free Apps Script limits.
+
+**New check-in type:** `UNDO` (Value = the CheckInID it cancels). It isn't in the original spec; it's what makes Undo possible while keeping CheckIns append-only.
+
+---
+
 ## Phase 3 update (ratings)
 
 **A. Apps Script.** Allow about 5 minutes.
@@ -203,7 +234,7 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `spike.html` | Spike test page (diagnostics) |
 | `css/app.css` | App layout: screens, tab bar, sheets, chips, list, badges |
 | `js/app.js` | Start-up, sign-in, tabs |
-| `js/store.js` | Shared state: trip, places, filters, location, distance estimates |
+| `js/store.js` | Shared state: trip, places, filters, Nearby, location, check-ins, 20-second live sync |
 | `js/ui.js` | DOM helpers: safe element builder, toasts, bottom sheets, chips |
 | `js/map-screen.js` | Map screen: pins, filters, ＋ Add place, locate |
 | `js/list-screen.js` | List screen: sorting and filters |
@@ -212,6 +243,7 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/place-card.js` | Place card (Rate, Go, View in Google Maps, Edit, Move pin, Want to try) and score badge |
 | `js/place-form.js` | Add place three ways, edit details, move pin |
 | `js/rate-form.js` | Rating form built from the Criteria tab, with live score |
+| `js/checkin.js` | Check in sheet (where are you), drink/food buttons, mood, tally |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |

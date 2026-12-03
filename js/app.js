@@ -5,7 +5,7 @@ import { isConfigured } from './config.js';
 import { api } from './api.js';
 import { getSession, saveSession, clearSession, renderSignInButton, disableGoogleAutoSelect } from './auth.js';
 import { el, $, toast, withBusy } from './ui.js';
-import { state, on, loadSettings, loadTrips, loadCriteria, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch } from './store.js';
+import { state, on, loadSettings, loadTrips, loadCriteria, loadCheckIns, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch, startPolling, stopPolling } from './store.js';
 import { initMapScreen } from './map-screen.js';
 import { initListScreen } from './list-screen.js';
 import { initTripScreen } from './trip-screen.js';
@@ -18,6 +18,7 @@ let screensBuilt = false;
 
 function showSignIn(message) {
   stopLocationWatch();
+  stopPolling();
   $('#tabbar').hidden = true;
   $('#btn-refresh').hidden = true;
   TABS.forEach((t) => { $(`#screen-${t}`).hidden = true; });
@@ -66,6 +67,7 @@ async function startSignedIn() {
   $('#tabbar').hidden = false;
   $('#btn-refresh').hidden = false;
   startLocationWatch();
+  startPolling(); // live sync every RefreshSeconds
   showTab(currentTab());
   if (!state.trip) showTab('trip');
 }
@@ -107,18 +109,19 @@ function showTab(tab) {
 
 async function refresh(btn) {
   await withBusy(btn, async () => {
-    await Promise.all([reloadPlaces(), loadSettings(), loadCriteria()]);
+    await Promise.all([reloadPlaces(), loadSettings(), loadCriteria(), loadCheckIns()]);
   });
 }
 
 document.addEventListener('visibilitychange', () => {
   if (!state.me) return;
   if (document.visibilityState === 'visible') {
-    // Back from Google Maps (or the lock screen): fetch anything your mate added meanwhile.
-    reloadPlaces().catch(() => {});
+    // Back from Google Maps (or the lock screen): poll straight away rather than wait up to 20 s.
+    startPolling();
     startLocationWatch();
   } else {
-    stopLocationWatch(); // no location use while the app is hidden
+    stopPolling();       // no server calls while hidden
+    stopLocationWatch(); // no location use while hidden
   }
 });
 
@@ -131,6 +134,12 @@ async function start() {
   $('#btn-refresh').addEventListener('click', (e) => refresh(e.currentTarget));
   window.addEventListener('auth-required', () => { state.me = null; showSignIn('Your session ended. Please sign in again.'); });
   on('trip', updateHeader);
+  on('sync', () => {
+    // Quiet when all is well; a clear marker after two failed refreshes in a row.
+    const offline = state.sync.failures >= 2;
+    $('#sync-status').hidden = !offline;
+  });
+  on('trip', () => startPolling()); // new trip: fetch its version and check-ins now
 
   if (!isConfigured()) {
     showSignIn('This copy of the app is not set up yet: js/config.js still needs the Apps Script URL and Client ID.');

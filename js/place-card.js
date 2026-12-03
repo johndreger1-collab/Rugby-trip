@@ -5,8 +5,8 @@
 // Add to route arrive in Phases 4-5.
 
 import { api } from './api.js';
-import { el, openSheet, withBusy } from './ui.js';
-import { state, CATEGORY_LABELS, walkLabel, hasCoords, thresholds, cityName, placeById, displayedScore, myEntry, desireAverage, reloadPlaces, setting } from './store.js';
+import { el, openSheet, withBusy, toast } from './ui.js';
+import { state, on, CATEGORY_LABELS, walkLabel, hasCoords, thresholds, cityName, placeById, displayedScore, myEntry, desireAverage, setDesire, setting, me, myMark, logCheckIn } from './store.js';
 import { openRateForm } from './rate-form.js';
 import { scoreBand } from './map.js';
 import { directionsUrl, placeUrl, openExternal } from './links.js';
@@ -41,22 +41,41 @@ function formatMoney(n) {
   catch { return n.toFixed(2); }
 }
 
-/** "Want to try?" 1-4 buttons (section 4.5). Only for places nobody has rated yet. */
-function desireRow(p, onChange) {
-  const mine = (p.desireToTry || {})[state.me.email.toLowerCase()] ?? null;
+/**
+ * "Want to try?" 1-4 buttons (section 4.5). Only for places nobody has rated yet.
+ * Taps show at once; saving happens in the background (store.setDesire).
+ */
+function desireRow(p) {
+  const mine = (p.desireToTry || {})[me()] ?? null;
   const avg = desireAverage(p);
-  const row = el('div', { class: 'desire', role: 'group', 'aria-label': 'How much do you want to try it' },
+  return el('div', { class: 'desire', role: 'group', 'aria-label': 'How much do you want to try it' },
     el('span', { class: 'desire__label' }, 'Want to try?'),
     [1, 2, 3, 4].map((v) => el('button', {
       class: 'desire__btn', type: 'button', 'aria-pressed': String(mine === v), title: ['', 'Not fussed', 'Maybe', 'Keen', 'Must go'][v],
-      onclick: (e) => withBusy(e.currentTarget, async () => {
-        await api('setDesireToTry', { placeId: p.placeId, value: mine === v ? null : v }); // tap again to clear
-        await reloadPlaces();
-        onChange();
-      }),
+      onclick: () => setDesire(p.placeId, mine === v ? null : v), // tap again to clear
     }, String(v))),
     el('span', { class: 'muted small' }, avg === null ? '1 = not fussed, 4 = must go' : `group ${avg.toFixed(1).replace(/\.0$/, '')}`));
-  return row;
+}
+
+/** Mark Been (ARRIVE check-in) / Skip, each with Undo. */
+function visitButtons(p) {
+  const arrived = myMark(p.placeId, 'ARRIVE');
+  const skipped = myMark(p.placeId, 'SKIP');
+  const mark = (type, label) => async (e) => {
+    await withBusy(e.currentTarget, async () => {
+      const saved = await logCheckIn(type, { placeId: p.placeId });
+      toast(label, 'ok', 5000, { label: 'Undo', onClick: () => undo(saved) });
+    });
+  };
+  const undo = (c) => withBusy(null, async () => { await logCheckIn('UNDO', { value: c.checkInId }); toast('Undone', 'ok'); });
+  return [
+    arrived
+      ? el('button', { class: 'btn btn--quiet', onclick: () => undo(arrived) }, '↺ Undo "I\'m here"')
+      : el('button', { class: 'btn btn--quiet', onclick: mark('ARRIVE', `Checked in at ${p.name}`) }, '✓ Mark Been'),
+    skipped
+      ? el('button', { class: 'btn btn--quiet', onclick: () => undo(skipped) }, '↺ Undo skip')
+      : (p.status === 'Want' ? el('button', { class: 'btn btn--quiet', onclick: mark('SKIP', `Skipped ${p.name}`) }, '✗ Skip') : null),
+  ];
 }
 
 export function statusChip(place) {
@@ -93,7 +112,7 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
           scores.length ? scores.map(personLine) : el('span', { class: 'muted' }, 'Not rated yet'),
           p.split ? el('span', { class: 'split-flag' }, '⚡ Split decision') : null)),
 
-      p.category !== 'Anchor' && !scores.length && p.status !== 'Skipped' ? desireRow(p, () => reopenSame(p)) : null,
+      p.category !== 'Anchor' && !scores.length && p.status !== 'Skipped' ? desireRow(p) : null,
 
       el('p', { class: 'walk', title: walk ? ESTIMATE_NOTE : '' },
         walk ? `${walk} walk from you (estimate)` : (state.locationError ? state.locationError : (hasCoords(p) ? 'Finding your location…' : ''))),
@@ -114,12 +133,13 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
         myEntry(p)
           ? [el('button', { class: 'btn', onclick: () => rate('edit') }, '★ Edit my rating'),
             el('button', { class: 'btn btn--quiet', onclick: () => rate('new') }, '＋ New visit')]
-          : el('button', { class: 'btn', onclick: () => rate('new') }, '★ Rate')),
+          : el('button', { class: 'btn', onclick: () => rate('new') }, '★ Rate'),
+        visitButtons(p)),
 
       el('div', { class: 'actions' },
         el('button', { class: 'btn', onclick: () => openExternal(directionsUrl(goDestination(p))) }, '🚶 Go'),
         el('button', { class: 'btn btn--quiet', onclick: () => openExternal(placeUrl({ name: p.name, area: p.area, city: cityName(), googleMapsUrl: p.googleMapsUrl })) }, 'View in Google Maps'),
-        el('button', { class: 'btn btn--quiet', onclick: () => { sheet.close(); openPlaceDetails({ mode: 'edit', place: p, onSaved: reopen }); } }, 'Edit'),
+        el('button', { class: 'btn btn--quiet', onclick: () => { sheet.close(); openPlaceDetails({ mode: 'edit', place: p, onSaved: reopen }); } }, 'Edit details'),
         el('button', { class: 'btn btn--quiet', onclick: () => { sheet.close(); openMovePin(p, { fallbackCenter, onSaved: reopen }); } }, hasCoords(p) ? 'Move pin' : 'Set pin')),
     );
   }
@@ -144,7 +164,18 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
     openPlaceCard(placeById(saved.placeId) || saved, { onChanged, onClose, fallbackCenter });
   }
 
-  sheet = openSheet({ title: place.name, content: build(place), onClose });
+  // Keep the open card current: background saves, polls and check-ins all emit events.
+  let lastWalk = walkLabel(place);
+  const onPosition = () => { const w = walkLabel(placeById(place.placeId) || place); if (w !== lastWalk) { lastWalk = w; refresh(); } };
+  const unsubscribe = [on('places', refresh), on('checkins', refresh), on('position', onPosition)];
+  function refresh() {
+    const fresh = placeById(place.placeId);
+    if (fresh && document.body.contains(sheet.body)) sheet.body.replaceChildren(build(fresh));
+  }
+  sheet = openSheet({
+    title: place.name, content: build(place),
+    onClose: () => { unsubscribe.forEach((u) => u()); onClose?.(); },
+  });
   return sheet;
 }
 

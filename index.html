@@ -26,7 +26,7 @@
       if (window.__appStarted) return;
       var lines = ['The app\'s code did not start. File check:'];
       var files = ['js/config.js', 'js/api.js', 'js/auth.js', 'js/geo.js', 'js/links.js', 'js/map.js', 'js/ui.js', 'js/store.js',
-        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/place-card.js', 'js/map-screen.js', 'js/list-screen.js', 'js/trip-screen.js', 'js/app.js'];
+        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/checkin.js', 'js/place-card.js', 'js/map-screen.js', 'js/list-screen.js', 'js/trip-screen.js', 'js/app.js'];
       for (var i = 0; i < files.length; i++) {
         var f = files[i];
         try {
@@ -52,7 +52,8 @@
       <strong id="trip-title">Rugby Trip</strong>
       <span id="trip-sub" class="appbar__sub"></span>
     </div>
-    <span class="ver" title="App version">v7</span>
+    <span id="sync-status" class="sync-status" role="status" hidden>⚠ Offline, retrying</span>
+    <span class="ver" title="App version">v8</span>
     <button id="btn-refresh" class="icon-btn icon-btn--onbrand" aria-label="Refresh places" title="Refresh" hidden>↻</button>
   </header>
 

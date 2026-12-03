@@ -108,6 +108,18 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     if (bounds.isValid()) map.fitBounds(bounds, { padding: [padding, padding], maxZoom: 17 });
   }
 
+  let radiusCircle = null;
+  /** Dashed circle for the Nearby radius (straight-line equivalent of the walk). null hides it. */
+  function setRadius(center, meters) {
+    if (!center || !meters) { radiusCircle?.remove(); radiusCircle = null; return; }
+    if (!radiusCircle) radiusCircle = L.circle([center.lat, center.lng], { radius: meters, className: 'nearby-ring', interactive: false }).addTo(map);
+    else radiusCircle.setLatLng([center.lat, center.lng]).setRadius(meters);
+  }
+
+  function fitRadius() {
+    if (radiusCircle) map.fitBounds(radiusCircle.getBounds(), { padding: [24, 24] });
+  }
+
   function panTo(point, zoomLevel) {
     map.setView([point.lat, point.lng], zoomLevel ?? map.getZoom());
   }
@@ -124,7 +136,7 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
   }
 
   return {
-    setPins, setExtraPins, setYouAreHere, fitAll, panTo, pickPoint, center: getCenter,
+    setPins, setExtraPins, setYouAreHere, setRadius, fitRadius, fitAll, panTo, pickPoint, center: getCenter,
     setThresholds: (t) => { bandThresholds = t; },
     refreshSize: () => map.invalidateSize(),
     countPins: () => pinLayer.getLayers().length,

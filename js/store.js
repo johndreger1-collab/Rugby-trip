@@ -5,6 +5,7 @@
 import { api } from './api.js';
 import { CONFIG } from './config.js';
 import { haversineMeters, walkMinutesEstimate, formatWalk } from './geo.js';
+import { toast } from './ui.js';
 
 export const CATEGORY_LABELS = {
   Pub: 'Pub', Restaurant: 'Restaurant', Grab_and_Go: 'Grab&Go', Cocktails: 'Cocktails',
@@ -17,6 +18,7 @@ export const ALL_CATEGORIES = [...FILTER_CATEGORIES, 'Anchor'];
 const TRIP_KEY = 'rt.tripId';
 const FILTER_KEY = 'rt.filters';
 const VIEW_KEY = 'rt.scoreView';
+const NEARBY_KEY = 'rt.nearby';
 
 export const state = {
   me: null,            // { email, displayName, isAppOwner }
@@ -31,11 +33,19 @@ export const state = {
   sort: 'score',       // list sort: score | distance | status | name
   myPos: null,         // { lat, lng, accuracy }
   locationError: null,
+  nearbyMinutes: loadSaved(NEARBY_KEY, 0), // 0 = off; else only places within ~N min walk
+  checkIns: [],        // every check-in in the trip (incl. UNDO rows), oldest first
+  version: null,       // the trip version from the last poll
+  sync: { ok: true, lastAt: null, failures: 0 },
 };
 
 // ---------- tiny event bus ----------
 const listeners = {};
-export function on(event, fn) { (listeners[event] ||= []).push(fn); }
+/** Subscribe; returns a function that unsubscribes. */
+export function on(event, fn) {
+  (listeners[event] ||= []).push(fn);
+  return () => { listeners[event] = listeners[event].filter((f) => f !== fn); };
+}
 export function emit(event, detail) { (listeners[event] || []).forEach((fn) => fn(detail)); }
 
 function loadSaved(key, fallback) {
@@ -71,7 +81,7 @@ export async function loadCriteria() {
 
 // ---------- scores: Mine / Mate / Both ----------
 
-const me = () => (state.me?.email || '').toLowerCase();
+export const me = () => (state.me?.email || '').toLowerCase();
 
 /** My latest per-person entry for a place, or null. */
 export function myEntry(p) {
@@ -106,6 +116,55 @@ export function desireAverage(p) {
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
+// ---------- desire to try: instant on screen, saved in the background ----------
+// Each tap updates the screen at once. Only one save per place is in flight;
+// taps made meanwhile collapse into one follow-up save of the LAST value.
+
+const desireSaves = new Map(); // placeId -> { pending, inFlight, latest }
+
+export function setDesire(placeId, value) {
+  const p = placeById(placeId);
+  if (!p) return;
+  applyMyDesire(p, value);
+  emit('places');
+  const job = desireSaves.get(placeId) || { pending: undefined, inFlight: false, latest: value };
+  job.pending = value;
+  job.latest = value;
+  desireSaves.set(placeId, job);
+  if (!job.inFlight) flushDesire(placeId, job);
+}
+
+function applyMyDesire(p, value) {
+  const map = { ...(p.desireToTry || {}) };
+  if (value === null) delete map[me()]; else map[me()] = value;
+  p.desireToTry = map;
+}
+
+async function flushDesire(placeId, job) {
+  job.inFlight = true;
+  while (job.pending !== undefined) {
+    const value = job.pending;
+    job.pending = undefined;
+    try {
+      const res = await api('setDesireToTry', { placeId, value });
+      const p = placeById(placeId);
+      if (p && job.pending === undefined) { p.desireToTry = res.desireToTry; emit('places'); } // includes the mate's latest
+    } catch (err) {
+      if (job.pending === undefined) {
+        toast(`"Want to try" not saved: ${err.message}`, 'error', 6000);
+        reloadPlaces().catch(() => {}); // show what the server really has
+      }
+    }
+  }
+  job.inFlight = false;
+  desireSaves.delete(placeId);
+}
+
+/** After a reload, keep taps that are still being saved, so the screen does not flick back. */
+function reapplyPendingDesires() {
+  desireSaves.forEach((job, placeId) => { const p = placeById(placeId); if (p) applyMyDesire(p, job.latest); });
+}
+
 // ---------- trips ----------
 
 export async function loadTrips() {
@@ -121,8 +180,10 @@ export async function selectTrip(tripId) {
   if (!chosen) { state.trip = null; state.places = []; emit('trip'); emit('places'); return null; }
   save(TRIP_KEY, chosen.tripId);
   state.trip = await api('getTrip', { tripId: chosen.tripId });
+  state.version = null;
+  state.checkIns = [];
   emit('trip');
-  await reloadPlaces();
+  await Promise.all([reloadPlaces(), loadCheckIns()]);
   return state.trip;
 }
 
@@ -134,7 +195,11 @@ export function cityName() {
 
 export async function reloadPlaces() {
   if (!state.trip) return;
-  state.places = await api('getPlaces', { tripId: state.trip.tripId });
+  const tripId = state.trip.tripId;
+  const places = await api('getPlaces', { tripId });
+  if (state.trip?.tripId !== tripId) return; // trip switched meanwhile
+  state.places = places;
+  reapplyPendingDesires();
   state.placesLoadedAt = new Date().toISOString();
   emit('places');
 }
@@ -165,10 +230,30 @@ export function setCategoryFilter(set) {
   emit('filters');
 }
 
-/** Places that pass the filters. Anchors always pass (they are landmarks, not choices). */
+export function setNearby(minutes) {
+  state.nearbyMinutes = minutes;
+  save(NEARBY_KEY, minutes);
+  emit('filters');
+}
+
+/**
+ * Places that pass the filters. Anchors always pass (they are landmarks, not choices).
+ * Nearby on: only places within the estimated walk (when the phone's location is known).
+ */
 export function filteredPlaces() {
   const cats = state.filters.categories;
-  return state.places.filter((p) => p.category === 'Anchor' || cats.size === 0 || cats.has(p.category));
+  const limit = state.nearbyMinutes;
+  return state.places.filter((p) => {
+    if (p.category === 'Anchor') return true;
+    if (cats.size && !cats.has(p.category)) return false;
+    if (limit && state.myPos) { const m = walkMinutes(p); return m !== null && m <= limit; }
+    return true;
+  });
+}
+
+/** Radius in metres of straight-line distance that matches an N-minute estimated walk. */
+export function nearbyRadiusMeters(minutes) {
+  return (minutes * setting('WalkMetersPerMinute', CONFIG.WALK_METERS_PER_MINUTE)) / setting('DetourFactor', CONFIG.DETOUR_FACTOR);
 }
 
 // ---------- distance ----------
@@ -178,14 +263,158 @@ export function distanceMeters(p) {
   return haversineMeters(state.myPos, p);
 }
 
-/** "~8 min" from the phone's location, or '' when unknown. Always an estimate. */
-export function walkLabel(p) {
+/** Estimated walking minutes from the phone, or null when unknown. */
+export function walkMinutes(p) {
   const d = distanceMeters(p);
-  if (d === null) return '';
-  return formatWalk(walkMinutesEstimate(d, {
+  if (d === null) return null;
+  return walkMinutesEstimate(d, {
     detourFactor: setting('DetourFactor', CONFIG.DETOUR_FACTOR),
     metersPerMinute: setting('WalkMetersPerMinute', CONFIG.WALK_METERS_PER_MINUTE),
-  }));
+  });
+}
+
+/** "~8 min" from the phone's location, or '' when unknown. Always an estimate. */
+export function walkLabel(p) {
+  const m = walkMinutes(p);
+  return m === null ? '' : formatWalk(m);
+}
+
+// ---------- check-ins ----------
+
+export const DRINK_TYPES = ['PINT', 'WHISKY', 'OTHER_DRINK'];
+export const MOODS = ['Fresh', 'Warming up', 'Feeling it', 'Time to eat', 'Winding down'];
+const SESSION_HOURS = 12; // "tonight" = the last 12 hours
+
+export async function loadCheckIns() {
+  if (!state.trip) return;
+  const tripId = state.trip.tripId;
+  const list = await api('getCheckIns', { tripId });
+  if (state.trip?.tripId !== tripId) return;
+  state.checkIns = list;
+  emit('checkins');
+}
+
+function mergeCheckIns(list) {
+  const have = new Set(state.checkIns.map((c) => c.checkInId));
+  const fresh = list.filter((c) => !have.has(c.checkInId));
+  if (!fresh.length) return false;
+  state.checkIns = [...state.checkIns, ...fresh].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  return true;
+}
+
+/** Check-ins that count: not UNDO rows, and not undone. */
+export function activeCheckIns() {
+  const undone = new Set(state.checkIns.filter((c) => c.type === 'UNDO').map((c) => c.value));
+  return state.checkIns.filter((c) => c.type !== 'UNDO' && !undone.has(c.checkInId));
+}
+
+/** Drink/food counts for one person: tonight (last 12 h) and the whole trip, plus the last drink time. */
+export function tally(email) {
+  const e = email.toLowerCase();
+  const cutoff = new Date(Date.now() - SESSION_HOURS * 3600 * 1000).toISOString();
+  const mine = activeCheckIns().filter((c) => c.email.toLowerCase() === e);
+  const count = (list, type) => list.filter((c) => c.type === type).length;
+  const tonight = mine.filter((c) => c.timestamp >= cutoff);
+  const drinks = mine.filter((c) => DRINK_TYPES.includes(c.type));
+  return {
+    tonight: { PINT: count(tonight, 'PINT'), WHISKY: count(tonight, 'WHISKY'), OTHER_DRINK: count(tonight, 'OTHER_DRINK'), FOOD: count(tonight, 'FOOD') },
+    tripDrinks: drinks.length,
+    lastDrinkAt: drinks.length ? drinks[drinks.length - 1].timestamp : null,
+  };
+}
+
+/** Latest mood for one person (or null). */
+export function moodOf(email) {
+  const e = email.toLowerCase();
+  const m = activeCheckIns().filter((c) => c.email.toLowerCase() === e && c.type === 'MOOD');
+  return m.length ? m[m.length - 1].value : null;
+}
+
+/** The place I last checked in at (ARRIVE) in the last 12 hours, unless I left it. */
+export function currentPlaceId() {
+  const cutoff = new Date(Date.now() - SESSION_HOURS * 3600 * 1000).toISOString();
+  const mine = activeCheckIns().filter((c) => c.email.toLowerCase() === me() && (c.type === 'ARRIVE' || c.type === 'LEAVE') && c.timestamp >= cutoff);
+  const last = mine[mine.length - 1];
+  return last && last.type === 'ARRIVE' ? last.placeId : null;
+}
+
+/** My active ARRIVE / SKIP for a place (so the card can offer Undo). */
+export function myMark(placeId, type) {
+  const list = activeCheckIns().filter((c) => c.placeId === placeId && c.type === type && c.email.toLowerCase() === me());
+  return list[list.length - 1] || null;
+}
+
+/**
+ * Save a check-in. The screen updates at once (status, tally); the server's
+ * copy replaces the local one when it arrives. Returns the saved check-in.
+ */
+export async function logCheckIn(type, { placeId = '', value = '' } = {}) {
+  const pos = state.myPos;
+  const saved = await api('addCheckIn', {
+    tripId: state.trip.tripId, type, placeId, value,
+    lat: pos ? pos.lat : null, lng: pos ? pos.lng : null,
+  });
+  mergeCheckIns([saved]);
+  emit('checkins');
+  if (['ARRIVE', 'SKIP', 'UNDO', 'LEAVE'].includes(type)) applyLocalStatus();
+  return saved;
+}
+
+/** Re-derive Want / Been / Skipped from check-ins + ratings (same rule as the server, section 5.2). */
+function applyLocalStatus() {
+  const active = activeCheckIns();
+  for (const p of state.places) {
+    const arrived = active.some((c) => c.placeId === p.placeId && c.type === 'ARRIVE');
+    const skipped = active.some((c) => c.placeId === p.placeId && c.type === 'SKIP');
+    p.status = arrived || (p.personScores || []).length ? 'Been' : (skipped ? 'Skipped' : 'Want');
+  }
+  emit('places');
+}
+
+// ---------- live sync ----------
+// Every RefreshSeconds while the app is open: one cheap poll. New check-ins are
+// merged; if the trip's version changed (anyone saved anything), places reload.
+
+let pollTimer = null;
+let polling = false;
+
+export function startPolling() {
+  stopPolling();
+  pollTick();
+}
+
+export function stopPolling() {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+}
+
+async function pollTick() {
+  if (polling) return;
+  if (!state.trip || !state.me || document.visibilityState !== 'visible') { scheduleNext(); return; }
+  polling = true;
+  const tripId = state.trip.tripId;
+  try {
+    const latest = state.checkIns.length ? state.checkIns[state.checkIns.length - 1].timestamp : '';
+    const res = await api('poll', { tripId, sinceIso: latest });
+    if (state.trip?.tripId === tripId) {
+      if (mergeCheckIns(res.checkIns)) { emit('checkins'); applyLocalStatus(); }
+      if (state.version !== null && res.version !== state.version) await reloadPlaces();
+      state.version = res.version;
+      state.sync = { ok: true, lastAt: Date.now(), failures: 0 };
+    }
+  } catch (err) {
+    state.sync = { ...state.sync, ok: false, failures: state.sync.failures + 1 };
+    if (err.code === 'AUTH_REQUIRED') { polling = false; return; } // sign-in screen takes over
+  } finally {
+    polling = false;
+  }
+  emit('sync');
+  scheduleNext();
+}
+
+function scheduleNext() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollTick, Math.max(10, setting('RefreshSeconds', CONFIG.REFRESH_SECONDS)) * 1000);
 }
 
 // ---------- location ----------

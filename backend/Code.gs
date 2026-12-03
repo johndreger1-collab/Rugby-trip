@@ -42,6 +42,9 @@ function getActions_() {
     saveRating: saveRating,
     getRatings: getRatings,
     setDesireToTry: setDesireToTry,
+    addCheckIn: addCheckIn,
+    getCheckIns: getCheckIns,
+    poll: poll,
     getSettings: getSettings,
     saveSettings: saveSettings,
     // Geo.gs
@@ -50,7 +53,7 @@ function getActions_() {
     // Spike.gs (Phase 0 test page; removed when the real app replaces it)
     getMarkers: spikeGetMarkers,
     writeTestRow: spikeWriteTestRow,
-    poll: spikePoll,
+    spikePoll: spikePoll,
     geocodeTest: spikeGeocodeTest,
     walkingTimeTest: spikeWalkingTimeTest
   };

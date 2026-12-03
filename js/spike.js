@@ -342,7 +342,7 @@ async function writeRows(count, btn) {
     const ms = Math.round(performance.now() - started);
 
     await new Promise((r) => setTimeout(r, 1500));
-    const p = await api('poll');
+    const p = await api('spikePoll');
     handlePoll(p);
     const inSheet = p.byBatch[batch] || 0;
     const grew = before === null ? 'unknown' : String(p.rowCount - before);
@@ -388,7 +388,7 @@ async function pollOnce() {
   if (!state.me) return;
   state.pollCount++;
   try {
-    handlePoll(await api('poll'));
+    handlePoll(await api('spikePoll'));
     if (!results.S7 || results.S7.status === 'pending') {
       setResult('S7', 'running', 'Polling. Press "Write 1 row" on the OTHER phone and watch this card.');
     }

@@ -53,10 +53,17 @@ export function initListScreen(root, { onShowOnMap } = {}) {
 
   function render() {
     const places = filteredPlaces();
-    const choices = places.filter((p) => p.category !== 'Anchor').sort(SORTS[state.sort] || SORTS.score);
+    // Section 7: Nearby filters AND sorts by distance.
+    const sortKey = state.nearbyMinutes ? 'distance' : state.sort;
+    sort.disabled = !!state.nearbyMinutes;
+    sort.value = sortKey;
+    const choices = places.filter((p) => p.category !== 'Anchor').sort(SORTS[sortKey] || SORTS.score);
     const anchors = places.filter((p) => p.category === 'Anchor').sort(SORTS.name);
     const sortNote = state.sort === 'distance' && !state.myPos ? ' Turn on location to sort by distance.' : '';
-    summary.textContent = `${choices.length} place${choices.length === 1 ? '' : 's'}${state.filters.categories.size ? ' (filtered)' : ''}. Walking times are estimates.${sortNote}`;
+    const nearbyNote = state.nearbyMinutes
+      ? (state.myPos ? ` within ~${state.nearbyMinutes} min walk, nearest first` : '. Nearby is waiting for your location')
+      : '';
+    summary.textContent = `${choices.length} place${choices.length === 1 ? '' : 's'}${state.filters.categories.size ? ' (filtered)' : ''}${nearbyNote}. Walking times are estimates.${state.nearbyMinutes ? '' : sortNote}`;
     list.replaceChildren(...(choices.length ? choices.map(row)
       : [el('li', { class: 'empty' }, state.places.length ? 'Nothing matches these filters.' : 'No places yet. Add one from the Map tab.')]));
     landmarks.replaceChildren(...(anchors.length ? [el('h2', { class: 'section-title' }, 'Landmarks'), el('ul', { class: 'place-list' }, anchors.map(row))] : []));
@@ -67,6 +74,7 @@ export function initListScreen(root, { onShowOnMap } = {}) {
   on('position', () => { if (Date.now() - lastPositionRender > 5000) { lastPositionRender = Date.now(); render(); } });
   on('places', render);
   on('filters', render);
+  on('checkins', render);
   on('trip', render);
   render();
 }

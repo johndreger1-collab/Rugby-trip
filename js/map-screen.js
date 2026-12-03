@@ -2,7 +2,8 @@
 // a "you are here" dot, and the + Add place / locate buttons.
 
 import { el, toast } from './ui.js';
-import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage } from './store.js';
+import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters } from './store.js';
+import { openCheckIn } from './checkin.js';
 import { createMap } from './map.js';
 import { openPlaceCard } from './place-card.js';
 import { openAddPlace, cancelDropPin } from './place-form.js';
@@ -15,10 +16,11 @@ export function initMapScreen(root) {
     el('span', {}, 'Tap the map where the place is'),
     el('button', { class: 'btn btn--small', onclick: () => cancelDropPin(map) }, 'Cancel'));
   const locateBtn = el('button', { class: 'fab fab--round', 'aria-label': 'Centre on my location', title: 'Centre on me', onclick: locate }, '◎');
-  const addBtn = el('button', { class: 'fab', onclick: () => openAddPlace({ mainMap: map }) }, '＋ Add place');
+  const addBtn = el('button', { class: 'fab fab--quiet', onclick: () => openAddPlace({ mainMap: map }) }, '＋ Add place');
+  const checkInBtn = el('button', { class: 'fab', onclick: () => openCheckIn() }, '✓ Check in');
   const empty = el('div', { class: 'map-empty', hidden: true });
 
-  root.append(el('div', { class: 'map-filters' }, filterBar()), mapEl, banner, empty, el('div', { class: 'fabs' }, locateBtn, addBtn));
+  root.append(el('div', { class: 'map-filters' }, filterBar()), mapEl, banner, empty, el('div', { class: 'fabs' }, locateBtn, addBtn, checkInBtn));
 
   let selectedId = null;
   let fitted = false;
@@ -57,11 +59,19 @@ export function initMapScreen(root) {
       };
     }));
     const mapped = state.places.filter(hasCoords).length;
-    empty.hidden = !!mapped || !state.trip;
-    empty.replaceChildren(el('p', {}, state.places.length
-      ? 'None of this trip\'s places have a location yet. Open the List and use "Set pin".'
-      : 'No places yet. Tap "＋ Add place" to add the first one.'));
+    const nearbyEmpty = state.nearbyMinutes && state.myPos && !places.some((p) => p.category !== 'Anchor' && hasCoords(p));
+    empty.hidden = !(state.trip && (!mapped || nearbyEmpty || (state.nearbyMinutes && !state.myPos)));
+    empty.replaceChildren(el('p', {}, !state.places.length
+      ? 'No places yet. Tap "＋ Add place" to add the first one.'
+      : !mapped ? 'None of this trip\'s places have a location yet. Open the List and use "Set pin".'
+        : !state.myPos ? (state.locationError || 'Nearby needs your location. Finding you…')
+          : `Nothing within ~${state.nearbyMinutes} min walk (estimate). Try a bigger radius.`));
+    updateRadius();
     if (!fitted && map.countPins()) { map.fitAll(); fitted = true; }
+  }
+
+  function updateRadius() {
+    map.setRadius(state.nearbyMinutes ? state.myPos : null, state.nearbyMinutes ? nearbyRadiusMeters(state.nearbyMinutes) : 0);
   }
 
   function locate() {
@@ -71,10 +81,24 @@ export function initMapScreen(root) {
   }
 
   on('places', render);
-  on('filters', render);
+  let lastNearby = state.nearbyMinutes;
+  on('filters', () => {
+    render();
+    if (state.nearbyMinutes && state.nearbyMinutes !== lastNearby) map.fitRadius(); // zoom to the circle when Nearby turns on/changes
+    lastNearby = state.nearbyMinutes;
+  });
   on('settings', render);
   on('trip', () => { fitted = false; selectedId = null; });
-  on('position', () => { if (state.myPos) map.setYouAreHere(state.myPos); });
+  let firstFix = true;
+  on('position', () => {
+    if (!state.myPos) return;
+    map.setYouAreHere(state.myPos);
+    if (state.nearbyMinutes) {
+      render(); // the set of nearby places moves with you
+      if (firstFix) map.fitRadius();
+    }
+    firstFix = false;
+  });
 
   render();
   return { map, refreshSize: () => map.refreshSize(), showCard };

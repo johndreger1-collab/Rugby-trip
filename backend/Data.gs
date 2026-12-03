@@ -557,6 +557,7 @@ function updateTrip(caller, d) {
     applyTripFields_(rec, d, false);
     updateRecord_('Trips', rec);
   });
+  bumpTripVersion_(d.tripId);
   return getTrip(caller, { tripId: d.tripId });
 }
 
@@ -570,6 +571,7 @@ function addMember(caller, payload) {
     if (memberRole_(email, payload.tripId)) throw appError_('VALIDATION', email + ' is already a member of this trip.');
     appendRecords_('Members', [{ TripID: payload.tripId, Email: email, DisplayName: name, Role: 'Member', AddedAt: new Date().toISOString() }]);
   });
+  bumpTripVersion_(payload.tripId);
   return tripMembers_(payload.tripId).map(memberOut_);
 }
 
@@ -614,8 +616,23 @@ function newerTimestamp_(previous) {
   return new Date(isNaN(prev) || now > prev ? now : prev + 1).toISOString();
 }
 
+/**
+ * Call after ANY write that changes what a trip's members see. Clears the
+ * places cache and bumps the trip's version, which poll() hands to phones so
+ * they know to reload (section 7, live sync).
+ */
 function invalidatePlaces_(tripId) {
   CacheService.getScriptCache().remove('places:' + tripId);
+  bumpTripVersion_(tripId);
+}
+
+/** A new random version string for the trip, kept in Script Properties (survives cache eviction). */
+function bumpTripVersion_(tripId) {
+  PropertiesService.getScriptProperties().setProperty('ver:' + tripId, new Date().toISOString() + '-' + Utilities.getUuid().slice(0, 8));
+}
+
+function tripVersion_(tripId) {
+  return PropertiesService.getScriptProperties().getProperty('ver:' + tripId) || 'none';
 }
 
 /**
@@ -649,8 +666,9 @@ function getPlaces(caller, payload) {
   });
 
   var arrived = {}, skipped = {};
+  var undone = undoneIds_(tripId);
   table_('CheckIns').rows.forEach(function (c) {
-    if (c.TripID !== tripId || !c.PlaceID) return;
+    if (c.TripID !== tripId || !c.PlaceID || undone[c.CheckInID]) return;
     if (c.Type === 'ARRIVE') arrived[c.PlaceID] = true;
     if (c.Type === 'SKIP') skipped[c.PlaceID] = true;
   });
@@ -859,6 +877,90 @@ function setDesireToTry(caller, payload) {
   return { placeId: placeId, desireToTry: saved.DesireToTry };
 }
 
+// ---------------------------------------------------------------- check-ins and live sync
+
+// Section 5.1 types, plus UNDO (Value = the CheckInID being undone) so a mis-tap
+// can be corrected without ever editing or deleting a row (append-only).
+var CHECKIN_TYPES = ['ARRIVE', 'LEAVE', 'PINT', 'WHISKY', 'OTHER_DRINK', 'FOOD', 'MOOD', 'SKIP', 'UNDO'];
+var MOODS = ['Fresh', 'Warming up', 'Feeling it', 'Time to eat', 'Winding down'];
+var NEEDS_PLACE = ['ARRIVE', 'LEAVE', 'SKIP'];
+
+/** { checkInId: true } for every check-in in the trip that has been undone. */
+function undoneIds_(tripId) {
+  var out = {};
+  table_('CheckIns').rows.forEach(function (c) {
+    if (c.TripID === tripId && c.Type === 'UNDO' && c.Value) out[c.Value] = true;
+  });
+  return out;
+}
+
+function checkInOut_(c) {
+  return {
+    checkInId: c.CheckInID, tripId: c.TripID, email: c.UserEmail, placeId: c.PlaceID || '', type: c.Type,
+    value: c.Value || '', timestamp: c.Timestamp, lat: c.Lat, lng: c.Lng
+  };
+}
+
+/**
+ * Action: append one check-in (section 5.1, append-only).
+ * Payload { tripId, type, placeId?, value?, lat?, lng? }
+ *   ARRIVE / LEAVE / SKIP need a placeId. MOOD needs a value from MOODS.
+ *   PINT / WHISKY / OTHER_DRINK / FOOD may carry the place you are at.
+ *   UNDO: value = the CheckInID of one of YOUR check-ins to cancel.
+ */
+function addCheckIn(caller, c) {
+  var tripId = str_(c.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var type = oneOf_(c.type, CHECKIN_TYPES, 'Check-in type', true);
+  var placeId = str_(c.placeId, 60, false, 'placeId');
+  if (NEEDS_PLACE.indexOf(type) !== -1 && !placeId) throw appError_('VALIDATION', 'Pick a place for this check-in.');
+  if (placeId && !table_('Places').rows.some(function (p) { return p.PlaceID === placeId && p.TripID === tripId; })) {
+    throw appError_('NOT_FOUND', 'That place is not in this trip.');
+  }
+  var value = '';
+  if (type === 'MOOD') value = oneOf_(c.value, MOODS, 'Mood', true);
+  if (type === 'UNDO') {
+    value = str_(c.value, 60, true, 'Check-in to undo');
+    var target = table_('CheckIns').rows.filter(function (r) { return r.CheckInID === value && r.TripID === tripId; })[0];
+    if (!target) throw appError_('NOT_FOUND', 'Nothing to undo.');
+    if (target.UserEmail.toLowerCase() !== caller.email.toLowerCase()) throw appError_('VALIDATION', 'You can only undo your own check-ins.');
+    if (target.Type === 'UNDO') throw appError_('VALIDATION', 'An undo cannot be undone.');
+    if (undoneIds_(tripId)[value]) throw appError_('VALIDATION', 'That was already undone.');
+    placeId = target.PlaceID || '';
+  }
+  var pos = latLng_(c.lat, c.lng, 'Your location');
+  var rec = {
+    CheckInID: Utilities.getUuid(), TripID: tripId, UserEmail: caller.email.toLowerCase(), PlaceID: placeId,
+    Type: type, Value: value, Timestamp: new Date().toISOString(), Lat: pos.lat, Lng: pos.lng
+  };
+  withLock_(function () { appendRecords_('CheckIns', [rec]); });
+  invalidatePlaces_(tripId); // status (Been / Skipped) may change
+  return checkInOut_(rec);
+}
+
+/** Action: the trip's check-ins at or after sinceIso (all of them when it is blank), oldest first. */
+function getCheckIns(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var since = payload.sinceIso ? dateTime_(payload.sinceIso, 'since') : '';
+  return table_('CheckIns').rows
+    // >= (not >): rows saved in the same millisecond are not missed; phones drop ones they already hold by ID.
+    .filter(function (c) { return c.TripID === tripId && (!since || String(c.Timestamp) >= since); })
+    .sort(function (a, b) { return String(a.Timestamp).localeCompare(String(b.Timestamp)); })
+    .map(checkInOut_);
+}
+
+/**
+ * Action: one cheap call per refresh (every RefreshSeconds while the app is open).
+ * Returns the trip's version (changes after any write, so the phone knows to reload
+ * places) and the check-ins since sinceIso (for the drink tally and moods).
+ */
+function poll(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  return { version: tripVersion_(tripId), checkIns: getCheckIns(caller, payload), serverTime: new Date().toISOString() };
+}
+
 // ---------------------------------------------------------------- test-only helper
 
 /** Used only by Tests.gs to remove a test trip and everything in it. Not an API action. */
@@ -870,6 +972,7 @@ function deleteTripForTests_(tripId) {
       n += deleteRecords_(tab, function (r) { return r.TripID === tripId; });
     });
   });
-  invalidatePlaces_(tripId);
+  CacheService.getScriptCache().remove('places:' + tripId);
+  PropertiesService.getScriptProperties().deleteProperty('ver:' + tripId);
   return n;
 }

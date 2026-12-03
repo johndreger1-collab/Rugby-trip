@@ -258,3 +258,18 @@ details.card > summary { min-height: var(--tap); display: flex; align-items: cen
   font: 800 18px/1 inherit; cursor: pointer; touch-action: manipulation;
 }
 .desire__btn[aria-pressed="true"] { background: var(--pin-unrated); border-color: var(--pin-unrated); color: #fff; }
+
+/* ---------- Phase 4: live sync, nearby, check-ins ---------- */
+.sync-status { font-size: 12px; font-weight: 700; background: var(--warn-bg); color: var(--text); padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+.fab--quiet { background: var(--surface); color: var(--text); }
+.nearby-ring { fill: #1e88e5; fill-opacity: .06; stroke: #1e88e5; stroke-width: 2; stroke-dasharray: 6 6; }
+.toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.toast__action {
+  flex: none; min-height: 44px; padding: 0 16px; border-radius: 10px; border: 2px solid rgba(255,255,255,.8);
+  background: transparent; color: #fff; font: 800 15px/1 inherit; cursor: pointer;
+}
+.drink-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.drink-btn { min-height: 56px; font-size: 17px; }
+.tally li { display: block; }
+.tally__sub { display: block; }
+.list-btn--current { border-color: var(--brand); }

@@ -1,9 +1,10 @@
 // trip-screen.js: trip details, members, switching and creating trips, sign out.
-// (Kickoff countdown, drink tally, imports and Settings arrive in Phases 4-6.)
+// Phase 4 adds the drink tally and mood. (Kickoff countdown, imports and Settings arrive in Phase 6.)
 
 import { api } from './api.js';
 import { el, toast, withBusy, field } from './ui.js';
 import { state, on, loadTrips, selectTrip } from './store.js';
+import { tallyPanel } from './checkin.js';
 
 export function initTripScreen(root, { onSignOut }) {
   const body = el('div', { class: 'stack' });
@@ -88,8 +89,16 @@ export function initTripScreen(root, { onSignOut }) {
         el('a', { class: 'btn btn--quiet', href: 'spike.html' }, 'Diagnostics (spike tests)')));
   }
 
+  let panel = null;
+  function tallyCard() {
+    if (!state.trip) return null;
+    panel?.destroy();
+    panel = tallyPanel();
+    return el('section', { class: 'card' }, el('h2', {}, 'Drinks, food and mood'), panel.node);
+  }
+
   function render() {
-    body.replaceChildren(...[detailsCard(), membersCard(), switchCard(), newTripCard(), accountCard()].filter(Boolean));
+    body.replaceChildren(...[detailsCard(), tallyCard(), membersCard(), switchCard(), newTripCard(), accountCard()].filter(Boolean));
   }
 
   on('trip', render);

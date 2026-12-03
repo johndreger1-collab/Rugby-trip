@@ -30,12 +30,19 @@ function appendChildren(node, children) {
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 
-/** Brief message at the bottom of the screen. kind: 'info' | 'ok' | 'error'. */
-export function toast(message, kind = 'info', ms = 4500) {
+/**
+ * Brief message at the top of the screen. kind: 'info' | 'ok' | 'error'.
+ * action: optional { label, onClick } button (e.g. Undo); the toast then stays a bit longer.
+ */
+export function toast(message, kind = 'info', ms = 4500, action = null) {
   const box = $('#toasts');
-  const t = el('div', { class: `toast toast--${kind}`, role: kind === 'error' ? 'alert' : 'status' }, message);
-  box.appendChild(t);
-  setTimeout(() => t.remove(), ms);
+  const t = el('div', { class: `toast toast--${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+    el('span', {}, message),
+    action ? el('button', { class: 'toast__action', onclick: () => { t.remove(); action.onClick(); } }, action.label) : null);
+  // One at a time: a new message replaces the last, so quick taps (e.g. logging a round)
+  // never bury the buttons under a stack of toasts. The newest Undo is the one you want.
+  box.replaceChildren(t);
+  setTimeout(() => t.remove(), action ? Math.max(ms, 7000) : ms);
 }
 
 /**
