@@ -18,11 +18,28 @@ export class ApiError extends Error {
 /** Timing of the most recent call, in milliseconds (used by the spike page). */
 export let lastCallMs = 0;
 
+// Calls that only read: safe to repeat automatically if the first try times out
+// or the connection drops. Writes are never repeated (they could save twice).
+const READ_ONLY = new Set(['ping', 'whoAmI', 'getMyTrips', 'getTrip', 'getPlaces', 'getSettings', 'getCriteria',
+  'getRatings', 'getCheckIns', 'poll', 'geocodePlace', 'resolveMapsLink']);
+
 /**
  * Call a back-end action. Resolves with `data`, or throws ApiError.
+ * Read-only calls get one automatic retry on a timeout or dropped connection.
  * On AUTH_REQUIRED the stored session is cleared and an 'auth-required' event fires.
  */
 export async function api(action, payload = {}, { timeoutMs = 30000 } = {}) {
+  try {
+    return await callOnce(action, payload, timeoutMs);
+  } catch (err) {
+    if (!READ_ONLY.has(action) || (err.code !== 'TIMEOUT' && err.code !== 'NETWORK')) throw err;
+    console.warn(`api: ${action} failed (${err.code}), retrying once`);
+    await new Promise((r) => setTimeout(r, 1000));
+    return callOnce(action, payload, timeoutMs);
+  }
+}
+
+async function callOnce(action, payload, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = performance.now();
@@ -38,10 +55,11 @@ export async function api(action, payload = {}, { timeoutMs = 30000 } = {}) {
     });
   } catch (err) {
     clearTimeout(timer);
-    if (err.name === 'AbortError') throw new ApiError('TIMEOUT', 'The server took too long. Check your signal and try again.');
+    // The action name in brackets says which server call was slow (useful when reporting a problem).
+    if (err.name === 'AbortError') throw new ApiError('TIMEOUT', `The server took too long (${action}). Check your signal and try again.`);
     // A CORS failure also lands here. The usual cause is a deployment set to
     // "Anyone with a Google account" instead of "Anyone".
-    throw new ApiError('NETWORK', 'Could not reach the server. Check your signal (or the deployment\'s "Who has access" setting).');
+    throw new ApiError('NETWORK', `Could not reach the server (${action}). Check your signal (or the deployment's "Who has access" setting).`);
   } finally {
     lastCallMs = Math.round(performance.now() - started);
   }

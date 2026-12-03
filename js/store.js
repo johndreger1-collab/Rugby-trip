@@ -183,7 +183,10 @@ export async function selectTrip(tripId) {
   state.version = null;
   state.checkIns = [];
   emit('trip');
-  await Promise.all([reloadPlaces(), loadCheckIns()]);
+  // Check-ins only feed the tally and status details, so a slow load must not stop
+  // the map from appearing; the 20-second refresh fills them in if this fails.
+  loadCheckIns().catch((err) => console.warn('check-ins will load on the next refresh:', err.message));
+  await reloadPlaces();
   return state.trip;
 }
 
