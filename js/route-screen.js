@@ -96,7 +96,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
       i > 0 ? el('p', { class: 'stop__leg', title: ESTIMATE_NOTE }, leg === null ? '↓ walk time unknown' : `↓ ${formatWalk(leg)} walk`) : null,
       el('div', { class: 'stop__row' },
         el('span', { class: 'stop__num', 'aria-label': s.visited ? `Stop ${i + 1}, visited` : `Stop ${i + 1}` }, s.visited ? '✓' : String(i + 1)),
-        el('button', { class: 'stop__main', onclick: () => p && openPlaceCard(p) },
+        el('button', { class: 'stop__main', onclick: () => p && openPlaceCard(p, { sequence: route.stops.map((x) => x.placeId) }) },
           el('strong', {}, name),
           el('span', { class: 'muted small' }, [p && CATEGORY_LABELS[p.category], isNext ? 'next' : '', s.note].filter(Boolean).join(' · '))),
         el('div', { class: 'stop__tools' },

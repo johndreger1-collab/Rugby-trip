@@ -196,7 +196,7 @@ select {
   border: 2px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer;
 }
 .picker-map { height: 240px; border-radius: 12px; border: 1px solid var(--border); }
-.picker-map--tall { height: 55dvh; margin: 10px 0; }
+.picker-map--tall { height: max(200px, calc(92dvh - 330px)); margin: 6px 0; } /* leaves room for the buttons below on any phone */
 
 /* ---------- trip screen ---------- */
 .screen--pad .card { margin-bottom: 14px; }
@@ -369,3 +369,17 @@ details.card > summary { min-height: var(--tap); display: flex; align-items: cen
   .palette-cb .status--been { background: #3b2a5c; color: #e7dcff; }
   .palette-cb .status--skipped { background: #5a3412; color: #ffd9b0; }
 }
+
+/* ---------- browse places without closing the card ---------- */
+.card-nav {
+  position: sticky; top: -14px; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px;
+  margin: -14px -18px 0; padding: 8px 18px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.card-nav__btn { min-height: 48px; }
+.card-nav__btn:disabled { opacity: .35; }
+.card-nav__pos { font-weight: 700; color: var(--muted); white-space: nowrap; }
+.card-nav__bottom { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Pin run-through: the Confirm / Skip buttons must always be fully on screen. */
+.sheet__actions--pin { bottom: calc(-24px - var(--safe-b)); padding: 10px 0 calc(24px + var(--safe-b)); margin-bottom: calc(-24px - var(--safe-b)); }
+.pin-info { margin: 0; }

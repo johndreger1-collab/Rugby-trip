@@ -56,12 +56,14 @@ export function initTripScreen(root, { onSignOut }) {
     pins.hidden = !state.trip || !list.length;
     if (pins.hidden) return;
     const shown = showAllPins ? list : list.slice(0, 8);
+    const ids = list.map((p) => p.placeId);
     pins.replaceChildren(
       el('h2', {}, `📍 Pins to check (${list.length})`),
       el('p', { class: 'muted small' }, 'Looked-up and imported pins can be off by a street. Check each one, or set it if it has none.'),
+      el('button', { class: 'btn btn--wide', onclick: () => openMovePin(list[0], { sequence: ids }) }, `▶ Check them one by one (${list.length})`),
       el('ul', { class: 'plain-list' }, shown.map((p) => el('li', { class: 'pin-check' },
         el('span', {}, el('strong', {}, p.name), el('span', { class: 'muted small' }, ` · ${CATEGORY_LABELS[p.category]}${hasCoords(p) ? '' : ' · no pin'}`)),
-        el('button', { class: 'btn btn--small btn--quiet', onclick: () => openMovePin(p) }, hasCoords(p) ? 'Check pin' : 'Set pin')))),
+        el('button', { class: 'btn btn--small btn--quiet', onclick: () => openMovePin(p, { sequence: ids }) }, hasCoords(p) ? 'Check pin' : 'Set pin')))),
       list.length > shown.length ? el('button', { class: 'btn btn--quiet', onclick: () => { showAllPins = true; drawPins(); } }, `Show all ${list.length}`) : null);
   }
 

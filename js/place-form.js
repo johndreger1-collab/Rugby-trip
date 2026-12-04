@@ -8,7 +8,8 @@
 
 import { api } from './api.js';
 import { el, toast, withBusy, openSheet, chipGroup, field } from './ui.js';
-import { state, setting, upsertPlace, CATEGORY_LABELS, ALL_CATEGORIES, hasCoords, cityName } from './store.js';
+import { state, setting, upsertPlace, CATEGORY_LABELS, ALL_CATEGORIES, hasCoords, cityName, placeById } from './store.js';
+import { placeUrl, openExternal } from './links.js';
 import { createPickerMap } from './map.js';
 
 const tagLabel = (t) => t.replace(/_/g, ' ');
@@ -200,34 +201,97 @@ async function saveEdit(place, fields) {
 
 // ---------------------------------------------------------------- move pin
 
-/** Confirm or move an existing place's pin. Places without coordinates start at the map centre. */
-export function openMovePin(place, { fallbackCenter, onSaved } = {}) {
+/**
+ * Confirm or move a place's pin. Places without coordinates start at the map centre.
+ * sequence: placeIds to check one after another (e.g. "Pins to check"). Then the
+ * sheet stays open: "Confirm & next" saves in the background and jumps straight
+ * to the next place on the same map; "Skip" moves on without saving.
+ */
+export function openMovePin(place, { fallbackCenter, onSaved, sequence } = {}) {
+  const seq = Array.isArray(sequence) && sequence.length > 1 && sequence.includes(place.placeId) ? sequence : null;
+  let current = place;
+  let moved = false;
+  let pending = 0;   // background saves still running
+  let saved = 0;
   const start = hasCoords(place) ? place : (fallbackCenter || { lat: state.myPos?.lat ?? 55.9533, lng: state.myPos?.lng ?? -3.1883 });
   const pickerEl = el('div', { class: 'picker-map picker-map--tall', role: 'region', 'aria-label': 'Drag the pin to the right spot' });
-  let moved = false;
-  const saveBtn = el('button', { class: 'btn btn--wide', type: 'button' }, 'Confirm this location');
+  const info = el('div', { class: 'stack-sm' });
+  const saveBtn = el('button', { class: 'btn btn--wide', type: 'button' });
+  const skipBtn = seq ? el('button', { class: 'btn btn--quiet', type: 'button', onclick: () => advance() }, 'Skip ›') : null;
+  const viewBtn = el('button', { class: 'btn btn--quiet', type: 'button', onclick: () => openExternal(placeUrl({ name: current.name, area: current.area, city: cityName(), googleMapsUrl: current.googleMapsUrl })) }, 'View in Google Maps');
+
+  const nextOf = (p) => {
+    if (!seq) return null;
+    for (let i = seq.indexOf(p.placeId) + 1; i < seq.length; i++) { const n = placeById(seq[i]); if (n) return n; }
+    return null;
+  };
+
+  function drawInfo() {
+    const p = current;
+    const next = nextOf(p);
+    sheet?.setTitle(seq ? `${seq.indexOf(p.placeId) + 1}/${seq.length} · ${p.name}` : `Pin for ${p.name}`);
+    saveBtn.textContent = next ? '✓ Confirm & next ›' : 'Confirm this location';
+    // Kept to one or two short lines so the map and buttons fit on a phone screen.
+    info.replaceChildren(
+      el('p', { class: 'muted small pin-info' }, [CATEGORY_LABELS[p.category], p.area].filter(Boolean).join(' · '),
+        ' · ', hasCoords(p) ? 'drag the pin onto the entrance, then confirm' : el('strong', {}, 'no location yet: move the pin to it')));
+  }
+
   const sheet = openSheet({
-    title: `Pin for ${place.name}`,
+    title: '',
     tall: true,
-    content: [
-      el('p', { class: 'muted' }, hasCoords(place)
-        ? 'Drag the pin onto the entrance (or tap the map), then confirm.'
-        : 'This place has no location yet. Move the pin to it, then confirm.'),
-      pickerEl,
-      el('div', { class: 'sheet__actions' }, saveBtn),
-    ],
+    content: [info, pickerEl, el('div', { class: 'sheet__actions sheet__actions--pin stack-sm' }, saveBtn, el('div', { class: 'actions' }, skipBtn, viewBtn))],
     onClose: () => picker.destroy(),
   });
   const picker = createPickerMap(pickerEl, start, { onMove: () => { moved = true; } });
-  saveBtn.addEventListener('click', () => withBusy(saveBtn, async () => {
+  drawInfo();
+
+  /** Show the next place (or finish). The pin starts where it was if the place has none. */
+  function advance() {
+    const next = nextOf(current);
+    if (!next) { finish(); return; }
+    current = next;
+    moved = false;
+    if (hasCoords(next)) picker.setPoint(next);
+    drawInfo();
+  }
+
+  function finish() {
+    sheet.close();
+    if (seq) toast(pending ? `Done. ${saved} confirmed; still saving ${pending}…` : `Done. ${saved} pin${saved === 1 ? '' : 's'} confirmed.`, 'ok');
+  }
+
+  async function save(p, changes) {
+    pending++;
+    try {
+      const res = await saveEdit(p, changes);
+      if (res) { upsertPlace(res); saved++; }
+      return res;
+    } catch (err) {
+      toast(`Pin for ${p.name} not saved: ${err.message}`, 'error', 7000);
+      return null;
+    } finally {
+      pending--;
+    }
+  }
+
+  saveBtn.addEventListener('click', () => {
+    const p = current;
     const pt = picker.getPoint();
     const changes = { lat: pt.lat, lng: pt.lng, coordConfirmed: true };
-    if (moved || !hasCoords(place)) changes.coordSource = 'Manual';
-    const saved = await saveEdit(place, changes);
-    if (!saved) return;
-    const merged = upsertPlace(saved);
-    sheet.close();
-    toast('Location confirmed', 'ok');
-    onSaved?.(merged);
-  }));
+    if (moved || !hasCoords(p)) changes.coordSource = 'Manual';
+    if (seq && nextOf(p)) {
+      // Run-through: save in the background and move straight on.
+      save(p, changes);
+      advance();
+      return;
+    }
+    withBusy(saveBtn, async () => {
+      const res = await save(p, changes);
+      if (!res) return;
+      sheet.close();
+      toast(seq ? `Done. ${saved} pin${saved === 1 ? '' : 's'} confirmed.` : 'Location confirmed', 'ok');
+      onSaved?.(placeById(res.placeId) || res);
+    });
+  });
 }

@@ -38,7 +38,7 @@ function questionLabel(c) {
  * mode 'edit': correct my latest visit; answers are loaded from getRatings and the
  *              save keeps that visit's time, so the corrected row replaces it.
  */
-export async function openRateForm(place, { mode = 'new', onSaved } = {}) {
+export async function openRateForm(place, { mode = 'new', onSaved, onSaveNext } = {}) {
   const criteria = state.criteria[place.category] || [];
   if (!criteria.length) {
     toast(`No rating questions are set up for ${CATEGORY_LABELS[place.category] || place.category}. Check the Criteria tab.`, 'error', 7000);
@@ -95,6 +95,9 @@ export async function openRateForm(place, { mode = 'new', onSaved } = {}) {
   notes.value = previous?.notes || '';
 
   const saveBtn = el('button', { class: 'btn btn--wide', type: 'submit' }, mode === 'edit' ? 'Save correction' : 'Save rating');
+  // When rating a run of places: save and go straight to the next one.
+  let thenNext = false;
+  const saveNextBtn = onSaveNext ? el('button', { class: 'btn btn--wide btn--quiet', type: 'button', onclick: () => { thenNext = true; submit(); } }, 'Save & next place ›') : null;
   const form = el('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); submit(); } },
     header,
     mode === 'edit' && previous ? el('p', { class: 'muted small' }, `Correcting your visit of ${new Date(previous.visitTimestamp).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.`) : null,
@@ -103,13 +106,14 @@ export async function openRateForm(place, { mode = 'new', onSaved } = {}) {
       chipGroup({ label: 'Would you go back', multi: false, selected: wouldReturn, options: ['Yes', 'Maybe', 'No'].map((v) => ({ value: v, label: v })) })),
     isPub ? field(`Pint price (${currency})`, pint, 'Only if you bought one.') : null,
     field('Notes', notes),
-    el('div', { class: 'sheet__actions' }, saveBtn));
+    el('div', { class: 'sheet__actions stack-sm' }, saveBtn, saveNextBtn));
 
   const sheet = openSheet({ title: `Rate ${place.name}`, tall: true, content: form });
   updateLive();
 
   async function submit() {
-    await withBusy(saveBtn, async () => {
+    if (saveNextBtn) saveNextBtn.disabled = true;
+    await withBusy(thenNext ? saveNextBtn : saveBtn, async () => {
       const saved = await api('saveRating', {
         placeId: place.placeId,
         scores: answers,
@@ -121,7 +125,8 @@ export async function openRateForm(place, { mode = 'new', onSaved } = {}) {
       await reloadPlaces(); // status, blended score and split flag are worked out on the server
       sheet.close();
       toast(saved.personScore === null ? 'Saved (no score: everything skipped)' : `Saved: your score ${saved.personScore}`, 'ok');
-      onSaved?.(saved);
-    });
+      if (thenNext && onSaveNext) onSaveNext(saved); else onSaved?.(saved);
+    }, () => { thenNext = false; });
+    if (saveNextBtn) saveNextBtn.disabled = false;
   }
 }

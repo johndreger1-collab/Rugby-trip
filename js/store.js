@@ -692,3 +692,30 @@ export function setTrip(trip) {
 }
 
 applyPalette();
+
+// ---------- list order (shared by the List, the map's card Next/Prev and imports) ----------
+
+const STATUS_ORDER = { Want: 0, Been: 1, Skipped: 2 };
+export const SORTS = {
+  score: (a, b) => (displayedScore(b) ?? -1) - (displayedScore(a) ?? -1) || a.name.localeCompare(b.name),
+  distance: (a, b) => (distanceMeters(a) ?? Infinity) - (distanceMeters(b) ?? Infinity) || a.name.localeCompare(b.name),
+  status: (a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name),
+  name: (a, b) => a.name.localeCompare(b.name),
+};
+
+/** The sort the List is using right now (Nearby always means nearest first, section 7). */
+export function effectiveSort() {
+  return state.nearbyMinutes ? 'distance' : state.sort;
+}
+
+/**
+ * The filtered places in the List's order: places by the current sort, then
+ * landmarks by name. Next / Prev on a place card walks through this order.
+ */
+export function orderedPlaces() {
+  const places = filteredPlaces();
+  return [
+    ...places.filter((p) => p.category !== 'Anchor').sort(SORTS[effectiveSort()] || SORTS.score),
+    ...places.filter((p) => p.category === 'Anchor').sort(SORTS.name),
+  ];
+}

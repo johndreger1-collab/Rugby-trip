@@ -1,8 +1,8 @@
 // place-card.js: the bottom sheet shown when a pin or list row is tapped, and
 // the score badge used by both the card and the list.
 // Buttons: Rate (or Edit my rating / New visit) | Mark Been | Skip | Add to route | Go | View in Google Maps | Edit details | Move pin.
-// Unvisited places also get "Want to try?" (1-4, per person). Mark Been, Skip and
-// Add to route arrive in Phases 4-5.
+// Unvisited places also get "Want to try?" (1-4, per person). Opened from a list,
+// the card has ‹ Prev / Next › to step through the places without closing it.
 
 import { api } from './api.js';
 import { el, openSheet, withBusy, toast } from './ui.js';
@@ -111,11 +111,55 @@ function goDestination(p) {
 }
 
 /**
- * Open the card for a place. onChanged() runs after an edit/move so the
- * caller can re-select or re-centre. Returns the sheet.
+ * Open the card for a place.
+ * sequence: placeIds in the order the user sees them (List order, route stops, ...).
+ *   With one, the card gets ‹ Prev / Next › and "3 of 29", so a run of places can be
+ *   rated, marked or tidied without closing the card each time. Arrow keys work too.
+ * onNavigate(place): called when Prev/Next shows another place (the map follows it).
+ * onChanged(saved): after an edit/move. Returns the sheet.
  */
-export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}) {
+export function openPlaceCard(place, opts = {}) {
+  const { onChanged, onClose, fallbackCenter, sequence, onNavigate } = opts;
   let sheet;
+  let currentId = place.placeId;
+  const seq = Array.isArray(sequence) && sequence.length > 1 && sequence.includes(place.placeId) ? sequence : null;
+  const cur = () => placeById(currentId) || place;
+
+  /** The nearest place in the sequence, in this direction, that still exists. */
+  function neighbour(delta) {
+    if (!seq) return null;
+    for (let i = seq.indexOf(currentId) + delta; i >= 0 && i < seq.length; i += delta) {
+      const p = placeById(seq[i]);
+      if (p) return p;
+    }
+    return null;
+  }
+
+  function navBar() {
+    if (!seq) return null;
+    const prev = neighbour(-1);
+    const next = neighbour(1);
+    return el('div', { class: 'card-nav', role: 'navigation', 'aria-label': 'Browse places' },
+      el('button', { class: 'btn btn--quiet card-nav__btn', disabled: !prev, 'aria-label': prev ? `Previous: ${prev.name}` : 'No previous place', onclick: () => go(-1) }, '‹ Prev'),
+      el('span', { class: 'card-nav__pos' }, `${seq.indexOf(currentId) + 1} of ${seq.length}`),
+      el('button', { class: 'btn card-nav__btn', disabled: !next, 'aria-label': next ? `Next: ${next.name}` : 'No next place', onclick: () => go(1) }, 'Next ›'));
+  }
+
+  /** Show the next/previous place in the same sheet (no close and reopen). */
+  function go(delta) {
+    const p = neighbour(delta);
+    if (!p) return;
+    currentId = p.placeId;
+    lastWalk = walkLabel(p);
+    sheet.setTitle(p.name);
+    draw();
+    sheet.body.scrollTop = 0;
+    onNavigate?.(p);
+  }
+
+  function draw() {
+    if (document.body.contains(sheet.body)) sheet.body.replaceChildren(build(cur()));
+  }
 
   function build(p) {
     const walk = walkLabel(p);
@@ -123,6 +167,7 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
     const unconfirmed = hasCoords(p) && !p.coordConfirmed;
 
     return el('div', { class: 'stack' },
+      navBar(),
       el('p', { class: 'card-meta' },
         el('span', {}, CATEGORY_LABELS[p.category] || p.category),
         p.area ? el('span', {}, p.area) : null,
@@ -164,40 +209,46 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
         el('button', { class: 'btn btn--quiet', onclick: () => openExternal(placeUrl({ name: p.name, area: p.area, city: cityName(), googleMapsUrl: p.googleMapsUrl })) }, 'View in Google Maps'),
         el('button', { class: 'btn btn--quiet', onclick: () => { sheet.close(); openPlaceDetails({ mode: 'edit', place: p, onSaved: reopen }); } }, 'Edit details'),
         el('button', { class: 'btn btn--quiet', onclick: () => { sheet.close(); openMovePin(p, { fallbackCenter, onSaved: reopen }); } }, hasCoords(p) ? 'Move pin' : 'Set pin')),
+
+      // A second Next at the bottom, where the thumb is after scrolling down.
+      seq && neighbour(1) ? el('button', { class: 'btn btn--wide card-nav__bottom', onclick: () => go(1) }, `Next: ${neighbour(1).name} ›`) : null,
     );
   }
 
+  /** Same options, now centred on another place (keeps the sequence). */
+  const reopenAt = (p) => openPlaceCard(p, { ...opts });
+
   function rate(mode) {
+    const p = cur();
+    const next = neighbour(1);
     sheet.close();
-    openRateForm(p0(), { mode, onSaved: () => reopenSame(p0()) });
-  }
-
-  /** The latest copy of this place from state (after a reload). */
-  function p0() { return placeById(place.placeId) || place; }
-
-  /** Rebuild the open card in place, e.g. after "want to try" changes. */
-  function reopenSame(p) {
-    const fresh = placeById(p.placeId) || p;
-    if (document.body.contains(sheet.body)) sheet.body.replaceChildren(build(fresh));
-    else openPlaceCard(fresh, { onChanged, onClose, fallbackCenter });
+    openRateForm(p, {
+      mode,
+      onSaved: () => reopenAt(placeById(p.placeId) || p),
+      // "Save & next": straight on to the next place's card.
+      onSaveNext: next ? () => { onNavigate?.(next); reopenAt(placeById(next.placeId) || next); } : null,
+    });
   }
 
   function reopen(saved) {
     onChanged?.(saved);
-    openPlaceCard(placeById(saved.placeId) || saved, { onChanged, onClose, fallbackCenter });
+    reopenAt(placeById(saved.placeId) || saved);
   }
 
   // Keep the open card current: background saves, polls and check-ins all emit events.
   let lastWalk = walkLabel(place);
-  const onPosition = () => { const w = walkLabel(placeById(place.placeId) || place); if (w !== lastWalk) { lastWalk = w; refresh(); } };
+  const onPosition = () => { const w = walkLabel(cur()); if (w !== lastWalk) { lastWalk = w; draw(); } };
+  const refresh = () => { if (placeById(currentId)) draw(); };
+  const onKey = (e) => {
+    if (!seq || e.target.closest?.('input, textarea, select')) return;
+    if (e.key === 'ArrowRight') go(1);
+    if (e.key === 'ArrowLeft') go(-1);
+  };
+  document.addEventListener('keydown', onKey);
   const unsubscribe = [on('places', refresh), on('checkins', refresh), on('routes', refresh), on('position', onPosition)];
-  function refresh() {
-    const fresh = placeById(place.placeId);
-    if (fresh && document.body.contains(sheet.body)) sheet.body.replaceChildren(build(fresh));
-  }
   sheet = openSheet({
     title: place.name, content: build(place),
-    onClose: () => { unsubscribe.forEach((u) => u()); onClose?.(); },
+    onClose: () => { unsubscribe.forEach((u) => u()); document.removeEventListener('keydown', onKey); onClose?.(); },
   });
   return sheet;
 }

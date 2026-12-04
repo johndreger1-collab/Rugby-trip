@@ -1,5 +1,17 @@
 # Rugby Trip Companion
 
+## v10.1: browse places without closing the card
+
+Site only, so there's no Apps Script change. The top bar shows **v10.1**.
+
+| Where | What's new |
+|---|---|
+| Any place card (from the List, the Map or a route) | **‹ Prev / Next ›** at the top with "3 of 30", plus **Next: name ›** at the bottom. It walks the places in the order the List shows them, keeping your filters and sort. On a computer, the ← → arrow keys work too |
+| Rate form | **Save & next place ›** saves your rating and opens the next place's card |
+| Trip → 📍 Pins to check | **▶ Check them one by one**: drag if needed → **✓ Confirm & next** (saves in the background, so there's no wait) or **Skip ›**, with **View in Google Maps** to double-check. Tapping one pin's **Check pin** starts the run there |
+
+---
+
 ## Phase 6 update (trip tools, settings, colour-blind option)
 
 The site is already updated on GitHub. You only update Apps Script.

@@ -1,20 +1,11 @@
 // list-screen.js: the same places as the map, as a sortable list with the same filters.
 
 import { el, field } from './ui.js';
-import { state, on, filteredPlaces, walkLabel, distanceMeters, hasCoords, CATEGORY_LABELS, displayedScore, matchDay } from './store.js';
+import { state, on, walkLabel, hasCoords, CATEGORY_LABELS, matchDay, orderedPlaces, effectiveSort } from './store.js';
 import { matchBanner } from './matchday.js';
 import { openPlaceCard, scoreBadge, statusChip } from './place-card.js';
 import { filterBar } from './filters.js';
 import { ESTIMATE_NOTE } from './geo.js';
-
-const STATUS_ORDER = { Want: 0, Been: 1, Skipped: 2 };
-
-const SORTS = {
-  score: (a, b) => (displayedScore(b) ?? -1) - (displayedScore(a) ?? -1) || a.name.localeCompare(b.name),
-  distance: (a, b) => (distanceMeters(a) ?? Infinity) - (distanceMeters(b) ?? Infinity) || a.name.localeCompare(b.name),
-  status: (a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name),
-  name: (a, b) => a.name.localeCompare(b.name),
-};
 
 export function initListScreen(root, { onShowOnMap } = {}) {
   const sort = el('select', { 'aria-label': 'Sort by', onchange: () => { state.sort = sort.value; render(); } },
@@ -44,7 +35,7 @@ export function initListScreen(root, { onShowOnMap } = {}) {
     ].flat().filter(Boolean);
     return el('li', {}, el('button', {
       class: `place-row${p.status === 'Skipped' ? ' place-row--faded' : ''}`,
-      onclick: () => openPlaceCard(p, { onChanged: (saved) => onShowOnMap?.(saved, false) }),
+      onclick: () => openPlaceCard(p, { onChanged: (saved) => onShowOnMap?.(saved, false), sequence: orderedPlaces().map((x) => x.placeId) }),
     },
     scoreBadge(p),
     el('span', { class: 'place-row__main' },
@@ -56,13 +47,12 @@ export function initListScreen(root, { onShowOnMap } = {}) {
   }
 
   function render() {
-    const places = filteredPlaces();
-    // Section 7: Nearby filters AND sorts by distance.
-    const sortKey = state.nearbyMinutes ? 'distance' : state.sort;
+    // Section 7: Nearby filters AND sorts by distance (orderedPlaces handles both).
     sort.disabled = !!state.nearbyMinutes;
-    sort.value = sortKey;
-    const choices = places.filter((p) => p.category !== 'Anchor').sort(SORTS[sortKey] || SORTS.score);
-    const anchors = places.filter((p) => p.category === 'Anchor').sort(SORTS.name);
+    sort.value = effectiveSort();
+    const ordered = orderedPlaces();
+    const choices = ordered.filter((p) => p.category !== 'Anchor');
+    const anchors = ordered.filter((p) => p.category === 'Anchor');
     const sortNote = state.sort === 'distance' && !state.myPos ? ' Turn on location to sort by distance.' : '';
     const nearbyNote = state.nearbyMinutes
       ? (state.myPos ? ` within ~${state.nearbyMinutes} min walk, nearest first` : '. Nearby is waiting for your location')

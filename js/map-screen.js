@@ -2,7 +2,7 @@
 // a "you are here" dot, and the + Add place / locate buttons.
 
 import { el, toast } from './ui.js';
-import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters, activeRoute, nextStopIndex, placeById } from './store.js';
+import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters, activeRoute, nextStopIndex, placeById, orderedPlaces } from './store.js';
 import { openCheckIn } from './checkin.js';
 import { matchBanner } from './matchday.js';
 import { openColourKey } from './colour-key.js';
@@ -41,8 +41,10 @@ export function initMapScreen(root) {
     render();
     openPlaceCard(place, {
       fallbackCenter: map.center(),
+      sequence: orderedPlaces().map((p) => p.placeId), // Next / Prev walk the List's order
       onChanged: (saved) => { if (hasCoords(saved)) map.panTo(saved); },
-      onClose: () => { if (selectedId === placeId) { selectedId = null; render(); } },
+      onNavigate: (p) => { selectedId = p.placeId; render(); if (hasCoords(p)) map.panTo(p); },
+      onClose: () => { selectedId = null; render(); },
     });
   }
 
