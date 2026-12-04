@@ -108,6 +108,29 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
     if (bounds.isValid()) map.fitBounds(bounds, { padding: [padding, padding], maxZoom: 17 });
   }
 
+  // ---- route overlay: dashed straight lines in stop order, plus stop numbers ----
+  const routeLayer = L.layerGroup().addTo(map);
+  /**
+   * stops: [{ lat, lng, number, visited, next, title }] in order (stops without coordinates left out).
+   * Lines are straight between stops, so they are labelled approximate in the UI.
+   */
+  function setRoute(stops) {
+    routeLayer.clearLayers();
+    if (!stops || stops.length < 1) return;
+    if (stops.length > 1) {
+      L.polyline(stops.map((s) => [s.lat, s.lng]), { className: 'route-line', interactive: false }).addTo(routeLayer);
+    }
+    for (const s of stops) {
+      const tag = document.createElement('div');
+      tag.className = `stop-tag${s.visited ? ' stop-tag--visited' : ''}${s.next ? ' stop-tag--next' : ''}`;
+      tag.textContent = s.visited ? '✓' : String(s.number);
+      L.marker([s.lat, s.lng], {
+        icon: L.divIcon({ className: 'stop-tag-hit', html: tag.outerHTML, iconSize: [26, 26], iconAnchor: [-6, 50] }),
+        interactive: false, keyboard: false, zIndexOffset: 2000, title: s.title || '',
+      }).addTo(routeLayer);
+    }
+  }
+
   let radiusCircle = null;
   /** Dashed circle for the Nearby radius (straight-line equivalent of the walk). null hides it. */
   function setRadius(center, meters) {
@@ -118,6 +141,11 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
 
   function fitRadius() {
     if (radiusCircle) map.fitBounds(radiusCircle.getBounds(), { padding: [24, 24] });
+  }
+
+  function fitPoints(points, padding = 48) {
+    const b = L.latLngBounds(points.map((p) => [p.lat, p.lng]));
+    if (b.isValid()) map.fitBounds(b, { padding: [padding, padding], maxZoom: 17 });
   }
 
   function panTo(point, zoomLevel) {
@@ -136,7 +164,7 @@ export function createMap(el, { center = CONFIG.MAP_CENTER, zoom = CONFIG.MAP_ZO
   }
 
   return {
-    setPins, setExtraPins, setYouAreHere, setRadius, fitRadius, fitAll, panTo, pickPoint, center: getCenter,
+    setPins, setExtraPins, setYouAreHere, setRoute, fitPoints, setRadius, fitRadius, fitAll, panTo, pickPoint, center: getCenter,
     setThresholds: (t) => { bandThresholds = t; },
     refreshSize: () => map.invalidateSize(),
     countPins: () => pinLayer.getLayers().length,

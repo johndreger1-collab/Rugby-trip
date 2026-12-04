@@ -9,6 +9,7 @@ function testAll() {
   testPhase1();
   testPhase3();
   testPhase4();
+  testPhase5();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -287,6 +288,66 @@ function testPhase4() {
     expectError_('poll: stranger blocked', 'NOT_A_MEMBER', function () { poll(stranger, { tripId: tripId }); });
   } catch (e) {
     check_('testPhase4 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Phase 5: routes, ordering, stale-edit rejection, validation. */
+function testPhase5() {
+  var owner = { email: 'owner5@test.invalid', displayName: 'Owner' };
+  var mate = { email: 'mate5@test.invalid', displayName: 'Mate' };
+  var stranger = { email: 'stranger5@test.invalid', displayName: 'Stranger' };
+  var tripId = null;
+  try {
+    var trip = createTrip(owner, { city: 'Edinburgh' });
+    tripId = trip.tripId;
+    addMember(owner, { tripId: tripId, email: mate.email, displayName: 'Mate' });
+    var a = savePlace(owner, { tripId: tripId, name: 'Stop A', category: 'Pub', lat: 55.95, lng: -3.19 });
+    var b = savePlace(owner, { tripId: tripId, name: 'Stop B', category: 'Pub', lat: 55.951, lng: -3.191 });
+    var c = savePlace(owner, { tripId: tripId, name: 'Stop C', category: 'Grab_and_Go', lat: 55.952, lng: -3.192 });
+    var other = createTrip(owner, { city: 'Cardiff' });
+    var foreign = savePlace(owner, { tripId: other.tripId, name: 'Elsewhere', category: 'Pub' });
+
+    var r = createRoute(owner, { tripId: tripId, name: 'Saturday crawl' });
+    check_('route: created empty', r.stops.length === 0 && r.name === 'Saturday crawl');
+    expectError_('route: stranger cannot create', 'NOT_A_MEMBER', function () { createRoute(stranger, { tripId: tripId, name: 'x' }); });
+
+    var s1 = saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: r.updatedAt, stops: [{ placeId: a.placeId }, { placeId: b.placeId }, { placeId: c.placeId }] });
+    check_('route: three stops in order', s1.stops.map(function (x) { return x.placeId; }).join() === [a.placeId, b.placeId, c.placeId].join());
+    check_('route: updatedAt moves on', s1.updatedAt !== r.updatedAt);
+
+    // Mate reorders using the latest version: fine.
+    var s2 = saveRouteStops(mate, { routeId: r.routeId, expectedUpdatedAt: s1.updatedAt, stops: [{ placeId: c.placeId }, { placeId: a.placeId, visited: true }, { placeId: b.placeId }] });
+    check_('route: mate reorder saved', s2.stops[0].placeId === c.placeId && s2.stops[1].visited === true && s2.updatedBy === mate.email);
+
+    // Owner still holds s1: refused, with the latest attached.
+    try {
+      saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: s1.updatedAt, stops: [{ placeId: a.placeId }] });
+      check_('route: stale save refused', false, 'it saved');
+    } catch (e) {
+      check_('route: stale save refused with latest copy', e.appCode === 'STALE_ROUTE' && e.extra && e.extra.latest.stops[0].placeId === c.placeId);
+    }
+    check_('route: nothing lost after the refused save', getRoute(owner, { routeId: r.routeId }).stops.length === 3);
+
+    expectError_('route: place from another trip', 'VALIDATION', function () { saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: s2.updatedAt, stops: [{ placeId: foreign.placeId }] }); });
+    expectError_('route: same place twice', 'VALIDATION', function () { saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: s2.updatedAt, stops: [{ placeId: a.placeId }, { placeId: a.placeId }] }); });
+    expectError_('route: stranger cannot read', 'NOT_A_MEMBER', function () { getRoute(stranger, { routeId: r.routeId }); });
+
+    var renamed = saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: s2.updatedAt, stops: s2.stops, name: 'Match day' });
+    check_('route: rename keeps stops', renamed.name === 'Match day' && renamed.stops.length === 3);
+    var emptied = saveRouteStops(owner, { routeId: r.routeId, expectedUpdatedAt: renamed.updatedAt, stops: [] });
+    check_('route: can be emptied and still exists', emptied.stops.length === 0 && getRoutes(owner, { tripId: tripId }).length === 1);
+
+    var v = poll(owner, { tripId: tripId }).version;
+    createRoute(mate, { tripId: tripId, name: 'Sunday' });
+    check_('route: changes bump the poll version', poll(owner, { tripId: tripId }).version !== v);
+    check_('route: list shows both, by name', getRoutes(mate, { tripId: tripId }).map(function (x) { return x.name; }).join() === 'Match day,Sunday');
+    deleteRoute(mate, { routeId: r.routeId });
+    expectError_('route: deleted route is gone', 'NOT_FOUND', function () { getRoute(owner, { routeId: r.routeId }); });
+    deleteTripForTests_(other.tripId);
+  } catch (e) {
+    check_('testPhase5 crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }

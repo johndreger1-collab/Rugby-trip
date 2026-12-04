@@ -19,6 +19,8 @@ const TRIP_KEY = 'rt.tripId';
 const FILTER_KEY = 'rt.filters';
 const VIEW_KEY = 'rt.scoreView';
 const NEARBY_KEY = 'rt.nearby';
+const ROUTE_KEY = 'rt.routeId';
+const SHOW_ROUTE_KEY = 'rt.showRoute';
 
 export const state = {
   me: null,            // { email, displayName, isAppOwner }
@@ -37,6 +39,9 @@ export const state = {
   checkIns: [],        // every check-in in the trip (incl. UNDO rows), oldest first
   version: null,       // the trip version from the last poll
   sync: { ok: true, lastAt: null, failures: 0 },
+  routes: [],          // getRoutes: [{ routeId, name, updatedAt, stops: [{ placeId, visited, note, plannedArrival }] }]
+  activeRouteId: loadSaved(ROUTE_KEY, null),
+  showRoute: loadSaved(SHOW_ROUTE_KEY, true), // draw the active route on the map
 };
 
 // ---------- tiny event bus ----------
@@ -183,9 +188,11 @@ export async function selectTrip(tripId) {
   state.version = null;
   state.checkIns = [];
   emit('trip');
-  // Check-ins only feed the tally and status details, so a slow load must not stop
-  // the map from appearing; the 20-second refresh fills them in if this fails.
+  // Check-ins and routes are not needed to draw the map, so a slow load must not
+  // hold it up; the 20-second refresh fills them in if these fail.
+  state.routes = [];
   loadCheckIns().catch((err) => console.warn('check-ins will load on the next refresh:', err.message));
+  loadRoutes().catch((err) => console.warn('routes will load on the next refresh:', err.message));
   await reloadPlaces();
   return state.trip;
 }
@@ -401,7 +408,10 @@ async function pollTick() {
     const res = await api('poll', { tripId, sinceIso: latest });
     if (state.trip?.tripId === tripId) {
       if (mergeCheckIns(res.checkIns)) { emit('checkins'); applyLocalStatus(); }
-      if (state.version !== null && res.version !== state.version) await reloadPlaces();
+      if (state.version !== null && res.version !== state.version) {
+        // Routes are extra: if they fail (e.g. Apps Script not updated yet), places still refresh.
+        await Promise.all([reloadPlaces(), loadRoutes().catch((err) => console.warn('routes not refreshed:', err.message))]);
+      }
       state.version = res.version;
       state.sync = { ok: true, lastAt: Date.now(), failures: 0 };
     }
@@ -447,4 +457,160 @@ export function startLocationWatch() {
 export function stopLocationWatch() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
+}
+
+// ---------- routes (Phase 5) ----------
+// Edits show at once. Saves for one route run one at a time; each save is
+// checked against the route version the server last confirmed. If your mate
+// changed the route meanwhile (STALE_ROUTE), the same edit is redone on top of
+// their version and sent again, so both changes survive.
+
+const DRINK_CATEGORIES = ['Pub', 'Whisky_Bar', 'Cocktails', 'Tasting'];
+const FOOD_CATEGORIES = ['Restaurant', 'Grab_and_Go'];
+const confirmedRoutes = new Map(); // routeId -> last copy the server confirmed
+const routeQueues = new Map();     // routeId -> { chain: Promise, pending: number }
+
+const cloneRoute = (r) => ({ ...r, stops: r.stops.map((x) => ({ ...x })) });
+
+export async function loadRoutes() {
+  if (!state.trip) return;
+  const tripId = state.trip.tripId;
+  const list = await api('getRoutes', { tripId });
+  if (state.trip?.tripId !== tripId) return;
+  list.forEach((r) => confirmedRoutes.set(r.routeId, cloneRoute(r)));
+  // Keep the on-screen copy of a route that still has saves in flight.
+  state.routes = list.map((r) => (routeQueues.get(r.routeId)?.pending ? routeById(r.routeId) || r : r));
+  if (!state.routes.some((r) => r.routeId === state.activeRouteId)) state.activeRouteId = state.routes[0]?.routeId || null;
+  emit('routes');
+}
+
+export function routeById(id) { return state.routes.find((r) => r.routeId === id) || null; }
+export function activeRoute() { return routeById(state.activeRouteId); }
+
+export function setActiveRoute(id) {
+  state.activeRouteId = id;
+  save(ROUTE_KEY, id);
+  emit('routes');
+}
+
+export function setShowRoute(on) {
+  state.showRoute = on;
+  save(SHOW_ROUTE_KEY, on);
+  emit('routes');
+}
+
+export async function createRoute(name) {
+  const r = await api('createRoute', { tripId: state.trip.tripId, name });
+  confirmedRoutes.set(r.routeId, cloneRoute(r));
+  state.routes = [...state.routes, r].sort((a, b) => a.name.localeCompare(b.name));
+  setActiveRoute(r.routeId);
+  return r;
+}
+
+export async function deleteRoute(routeId) {
+  await api('deleteRoute', { routeId });
+  state.routes = state.routes.filter((r) => r.routeId !== routeId);
+  confirmedRoutes.delete(routeId);
+  if (state.activeRouteId === routeId) setActiveRoute(state.routes[0]?.routeId || null);
+  else emit('routes');
+}
+
+/**
+ * Change a route. op(stops) returns the new stops (always work by placeId, so the
+ * edit still makes sense on top of someone else's version). Optional newName renames.
+ * Returns a promise that settles when this edit is saved (or has failed and been undone).
+ */
+export function editRoute(routeId, op, newName) {
+  const shown = routeById(routeId);
+  if (!shown) return Promise.resolve();
+  const next = cloneRoute(shown);
+  next.stops = op(next.stops);
+  if (newName) next.name = newName;
+  state.routes = state.routes.map((r) => (r.routeId === routeId ? next : r));
+  emit('routes');
+
+  const q = routeQueues.get(routeId) || { chain: Promise.resolve(), pending: 0 };
+  q.pending++;
+  q.chain = q.chain.then(() => sendRouteEdit(routeId, op, newName)).finally(() => {
+    q.pending--;
+    if (!q.pending) {
+      const confirmed = confirmedRoutes.get(routeId);
+      if (confirmed) { state.routes = state.routes.map((r) => (r.routeId === routeId ? cloneRoute(confirmed) : r)); emit('routes'); }
+    }
+  });
+  routeQueues.set(routeId, q);
+  return q.chain;
+}
+
+async function sendRouteEdit(routeId, op, newName) {
+  let base = confirmedRoutes.get(routeId);
+  if (!base) return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const saved = await api('saveRouteStops', {
+        routeId, stops: op(cloneRoute(base).stops), expectedUpdatedAt: base.updatedAt, ...(newName ? { name: newName } : {}),
+      });
+      confirmedRoutes.set(routeId, cloneRoute(saved));
+      return;
+    } catch (err) {
+      if (err.code === 'STALE_ROUTE' && err.extra?.latest) {
+        base = err.extra.latest; // your mate's version: redo this edit on top of it
+        confirmedRoutes.set(routeId, cloneRoute(base));
+        if (attempt === 0) toast(`${err.message} Your change was added to theirs.`, 'info', 5000);
+        continue;
+      }
+      if (err.code === 'NOT_FOUND') { await loadRoutes().catch(() => {}); }
+      toast(`Route not saved: ${err.message}`, 'error', 7000);
+      return; // the queue's finally puts the last confirmed copy back on screen
+    }
+  }
+  toast('Route not saved: it kept changing. Try again.', 'error', 7000);
+}
+
+// Small, reusable edits (all by placeId).
+export const routeOps = {
+  add: (placeId) => (stops) => (stops.some((s) => s.placeId === placeId) ? stops : [...stops, { placeId, visited: false, note: '', plannedArrival: '' }]),
+  remove: (placeId) => (stops) => stops.filter((s) => s.placeId !== placeId),
+  move: (placeId, delta) => (stops) => {
+    const i = stops.findIndex((s) => s.placeId === placeId);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= stops.length) return stops;
+    const copy = [...stops];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+    return copy;
+  },
+  setVisited: (placeId, visited) => (stops) => stops.map((s) => (s.placeId === placeId ? { ...s, visited } : s)),
+  rename: () => (stops) => stops,
+};
+
+/** Estimated walking minutes between two places (straight line x detour), or null without coordinates. */
+export function legMinutes(a, b) {
+  if (!a || !b || !hasCoords(a) || !hasCoords(b)) return null;
+  return walkMinutesEstimate(haversineMeters(a, b), {
+    detourFactor: setting('DetourFactor', CONFIG.DETOUR_FACTOR),
+    metersPerMinute: setting('WalkMetersPerMinute', CONFIG.WALK_METERS_PER_MINUTE),
+  });
+}
+
+/**
+ * Section 9 rhythm warning: 3 or more drink stops in a row with no food between.
+ * Food stops break a run; sights and landmarks neither count nor break it.
+ * Returns [{ from, to, count }] with 1-based stop numbers.
+ */
+export function rhythmWarnings(stops) {
+  const out = [];
+  let run = [];
+  const flush = () => { if (run.length >= 3) out.push({ from: run[0], to: run[run.length - 1], count: run.length }); run = []; };
+  stops.forEach((s, i) => {
+    const cat = placeById(s.placeId)?.category;
+    if (DRINK_CATEGORIES.includes(cat)) run.push(i + 1);
+    else if (FOOD_CATEGORIES.includes(cat)) flush();
+  });
+  flush();
+  return out;
+}
+
+/** Index of the first stop not yet visited, or -1. */
+export function nextStopIndex(route) {
+  return route ? route.stops.findIndex((s) => !s.visited) : -1;
 }

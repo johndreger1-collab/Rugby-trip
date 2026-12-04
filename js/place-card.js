@@ -1,12 +1,12 @@
 // place-card.js: the bottom sheet shown when a pin or list row is tapped, and
 // the score badge used by both the card and the list.
-// Buttons: Rate (or Edit my rating / New visit) | Go | View in Google Maps | Edit | Move pin.
+// Buttons: Rate (or Edit my rating / New visit) | Mark Been | Skip | Add to route | Go | View in Google Maps | Edit details | Move pin.
 // Unvisited places also get "Want to try?" (1-4, per person). Mark Been, Skip and
 // Add to route arrive in Phases 4-5.
 
 import { api } from './api.js';
 import { el, openSheet, withBusy, toast } from './ui.js';
-import { state, on, CATEGORY_LABELS, walkLabel, hasCoords, thresholds, cityName, placeById, displayedScore, myEntry, desireAverage, setDesire, setting, me, myMark, logCheckIn } from './store.js';
+import { state, on, CATEGORY_LABELS, walkLabel, hasCoords, thresholds, cityName, placeById, displayedScore, myEntry, desireAverage, setDesire, setting, me, myMark, logCheckIn, activeRoute, createRoute, editRoute, routeOps } from './store.js';
 import { openRateForm } from './rate-form.js';
 import { scoreBand } from './map.js';
 import { directionsUrl, placeUrl, openExternal } from './links.js';
@@ -83,6 +83,28 @@ export function statusChip(place) {
   return el('span', { class: `status status--${place.status.toLowerCase()}` }, place.status);
 }
 
+/** "＋ Add to route" (to the route open on the Route tab; a first route is created if needed). */
+function routeButton(p) {
+  const route = activeRoute();
+  const at = route ? route.stops.findIndex((s) => s.placeId === p.placeId) : -1;
+  if (at >= 0) {
+    return el('button', {
+      class: 'btn btn--quiet',
+      onclick: () => { editRoute(route.routeId, routeOps.remove(p.placeId)); toast(`Removed from ${route.name}`, 'ok'); },
+    }, `On ${route.name} (stop ${at + 1}) · remove`);
+  }
+  return el('button', {
+    class: 'btn btn--quiet',
+    onclick: (e) => withBusy(e.currentTarget, async () => {
+      const r = activeRoute() || await createRoute('Crawl');
+      editRoute(r.routeId, routeOps.add(p.placeId));
+      toast(`Added to ${r.name} as stop ${(activeRoute()?.stops.length) || 1}`, 'ok', 5000, {
+        label: 'Undo', onClick: () => editRoute(r.routeId, routeOps.remove(p.placeId)),
+      });
+    }),
+  }, '＋ Add to route');
+}
+
 /** Directions destination: coordinates when known, else the name + area + city as text. */
 function goDestination(p) {
   return hasCoords(p) ? { lat: p.lat, lng: p.lng } : [p.name, p.area, cityName()].filter(Boolean).join(', ');
@@ -134,7 +156,8 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
           ? [el('button', { class: 'btn', onclick: () => rate('edit') }, '★ Edit my rating'),
             el('button', { class: 'btn btn--quiet', onclick: () => rate('new') }, '＋ New visit')]
           : el('button', { class: 'btn', onclick: () => rate('new') }, '★ Rate'),
-        visitButtons(p)),
+        visitButtons(p),
+        routeButton(p)),
 
       el('div', { class: 'actions' },
         el('button', { class: 'btn', onclick: () => openExternal(directionsUrl(goDestination(p))) }, '🚶 Go'),
@@ -167,7 +190,7 @@ export function openPlaceCard(place, { onChanged, onClose, fallbackCenter } = {}
   // Keep the open card current: background saves, polls and check-ins all emit events.
   let lastWalk = walkLabel(place);
   const onPosition = () => { const w = walkLabel(placeById(place.placeId) || place); if (w !== lastWalk) { lastWalk = w; refresh(); } };
-  const unsubscribe = [on('places', refresh), on('checkins', refresh), on('position', onPosition)];
+  const unsubscribe = [on('places', refresh), on('checkins', refresh), on('routes', refresh), on('position', onPosition)];
   function refresh() {
     const fresh = placeById(place.placeId);
     if (fresh && document.body.contains(sheet.body)) sheet.body.replaceChildren(build(fresh));

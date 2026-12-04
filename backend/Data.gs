@@ -961,6 +961,136 @@ function poll(caller, payload) {
   return { version: tripVersion_(tripId), checkIns: getCheckIns(caller, payload), serverTime: new Date().toISOString() };
 }
 
+// ---------------------------------------------------------------- routes (section 5.1, Phase 5)
+//
+// Each route is stored as rows in the Routes tab: one "header" row (StopOrder 0,
+// no PlaceID) that holds the name, then one row per stop (StopOrder 1..n). Every
+// row of a route carries the same UpdatedAt. A save rewrites all of the route's
+// rows under the lock, and is refused (STALE_ROUTE, with the latest copy) if the
+// route changed since the phone loaded it, so two people never overwrite each other.
+
+var MAX_ROUTE_STOPS = 30;
+
+function routeRows_(routeId) {
+  return table_('Routes').rows.filter(function (r) { return r.RouteID === routeId; });
+}
+
+/** Build { routeId, tripId, name, updatedAt, updatedBy, stops: [...] } from a route's rows. */
+function routeOut_(rows) {
+  if (!rows.length) return null;
+  var header = rows.filter(function (r) { return !r.PlaceID; })[0] || rows[0];
+  var stops = rows.filter(function (r) { return r.PlaceID; })
+    .sort(function (a, b) { return (a.StopOrder || 0) - (b.StopOrder || 0); })
+    .map(function (r) {
+      return { placeId: r.PlaceID, plannedArrival: r.PlannedArrival || '', note: r.StopNote || '', visited: !!r.Visited };
+    });
+  return {
+    routeId: header.RouteID, tripId: header.TripID, name: header.RouteName, updatedAt: header.UpdatedAt,
+    updatedBy: header.UpdatedBy, stops: stops
+  };
+}
+
+/** Find a route and check the caller belongs to its trip. Returns its rows. */
+function requireRoute_(caller, routeId) {
+  var id = str_(routeId, 60, true, 'routeId');
+  var rows = routeRows_(id);
+  if (!rows.length) throw appError_('NOT_FOUND', 'That route no longer exists.');
+  requireMember_(caller, rows[0].TripID);
+  return rows;
+}
+
+/** Action: every route in the trip (small: a handful of routes, up to 30 stops each). */
+function getRoutes(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var byId = {};
+  table_('Routes').rows.forEach(function (r) {
+    if (r.TripID === tripId) (byId[r.RouteID] = byId[r.RouteID] || []).push(r);
+  });
+  return Object.keys(byId).map(function (id) { return routeOut_(byId[id]); })
+    .sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+}
+
+/** Action: one route. Payload { routeId } (tripId is accepted but not needed). */
+function getRoute(caller, payload) {
+  return routeOut_(requireRoute_(caller, payload.routeId));
+}
+
+/** Action: a new, empty route. Payload { tripId, name }. */
+function createRoute(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var name = str_(payload.name || 'Route', 60, true, 'Route name');
+  var rec = {
+    RouteID: Utilities.getUuid(), TripID: tripId, RouteName: name, StopOrder: 0, PlaceID: '',
+    PlannedArrival: '', StopNote: '', Visited: false, UpdatedBy: caller.email, UpdatedAt: new Date().toISOString()
+  };
+  withLock_(function () { appendRecords_('Routes', [rec]); });
+  bumpTripVersion_(tripId);
+  return routeOut_([rec]);
+}
+
+/**
+ * Action: replace a route's stops (and optionally its name), under the lock.
+ * Payload { routeId, stops: [{ placeId, plannedArrival?, note?, visited? }], expectedUpdatedAt, name? }
+ * expectedUpdatedAt must match the route's current UpdatedAt; if not, nothing is
+ * saved and the error STALE_ROUTE carries { latest } so the phone can redo its change on top.
+ */
+function saveRouteStops(caller, payload) {
+  var routeId = str_(payload.routeId, 60, true, 'routeId');
+  if (!Array.isArray(payload.stops)) throw appError_('VALIDATION', 'Stops must be a list.');
+  if (payload.stops.length > MAX_ROUTE_STOPS) throw appError_('VALIDATION', 'A route can have at most ' + MAX_ROUTE_STOPS + ' stops.');
+  var expected = str_(payload.expectedUpdatedAt, 40, true, 'expectedUpdatedAt');
+  var saved;
+  withLock_(function () {
+    fresh_('Routes');
+    var rows = requireRoute_(caller, routeId);
+    var current = routeOut_(rows);
+    if (current.updatedAt !== expected) {
+      throw appError_('STALE_ROUTE', 'Your mate changed this route a moment ago.', { latest: current });
+    }
+    var tripId = current.tripId;
+    var placeIds = {};
+    table_('Places').rows.forEach(function (p) { if (p.TripID === tripId) placeIds[p.PlaceID] = true; });
+    var seen = {};
+    var stops = payload.stops.map(function (s) {
+      var pid = str_(s && s.placeId, 60, true, 'Stop place');
+      if (!placeIds[pid]) throw appError_('VALIDATION', 'A stop is not a place in this trip.');
+      if (seen[pid]) throw appError_('VALIDATION', 'A place can only be on a route once.');
+      seen[pid] = true;
+      return {
+        placeId: pid, plannedArrival: s.plannedArrival ? dateTime_(s.plannedArrival, 'Planned arrival') : '',
+        note: str_(s.note, 200, false, 'Stop note'), visited: bool_(s.visited)
+      };
+    });
+    var name = has_(payload, 'name') ? str_(payload.name, 60, true, 'Route name') : current.name;
+    var now = newerTimestamp_(current.updatedAt);
+    var base = { RouteID: routeId, TripID: tripId, RouteName: name, UpdatedBy: caller.email, UpdatedAt: now };
+    var records = [Object.assign({}, base, { StopOrder: 0, PlaceID: '', PlannedArrival: '', StopNote: '', Visited: false })]
+      .concat(stops.map(function (s, i) {
+        return Object.assign({}, base, { StopOrder: i + 1, PlaceID: s.placeId, PlannedArrival: s.plannedArrival, StopNote: s.note, Visited: s.visited });
+      }));
+    deleteRecords_('Routes', function (r) { return r.RouteID === routeId; });
+    appendRecords_('Routes', records);
+    saved = routeOut_(records);
+  });
+  bumpTripVersion_(saved.tripId);
+  return saved;
+}
+
+/** Action: delete a route (any trip member). Payload { routeId }. */
+function deleteRoute(caller, payload) {
+  var tripId;
+  withLock_(function () {
+    fresh_('Routes');
+    var rows = requireRoute_(caller, payload.routeId);
+    tripId = rows[0].TripID;
+    deleteRecords_('Routes', function (r) { return r.RouteID === rows[0].RouteID; });
+  });
+  bumpTripVersion_(tripId);
+  return { deleted: true };
+}
+
 // ---------------------------------------------------------------- test-only helper
 
 /** Used only by Tests.gs to remove a test trip and everything in it. Not an API action. */

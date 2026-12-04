@@ -45,6 +45,11 @@ function getActions_() {
     addCheckIn: addCheckIn,
     getCheckIns: getCheckIns,
     poll: poll,
+    getRoutes: getRoutes,
+    getRoute: getRoute,
+    createRoute: createRoute,
+    saveRouteStops: saveRouteStops,
+    deleteRoute: deleteRoute,
     getSettings: getSettings,
     saveSettings: saveSettings,
     // Geo.gs

@@ -2,7 +2,7 @@
 // a "you are here" dot, and the + Add place / locate buttons.
 
 import { el, toast } from './ui.js';
-import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters } from './store.js';
+import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters, activeRoute, nextStopIndex, placeById } from './store.js';
 import { openCheckIn } from './checkin.js';
 import { createMap } from './map.js';
 import { openPlaceCard } from './place-card.js';
@@ -55,7 +55,7 @@ export function initMapScreen(root) {
       label: score === null ? desireLabel(p) : undefined,
       faded: p.status === 'Skipped',
       unconfirmed: !p.coordConfirmed,
-      selected: p.placeId === selectedId,
+      selected: p.placeId === selectedId || p.placeId === nextStopId(),
       };
     }));
     const mapped = state.places.filter(hasCoords).length;
@@ -67,7 +67,24 @@ export function initMapScreen(root) {
         : !state.myPos ? (state.locationError || 'Nearby needs your location. Finding you…')
           : `Nothing within ~${state.nearbyMinutes} min walk (estimate). Try a bigger radius.`));
     updateRadius();
+    drawRoute();
     if (!fitted && map.countPins()) { map.fitAll(); fitted = true; }
+  }
+
+  /** The next unvisited stop of the route being shown (highlighted like a selected pin). */
+  function nextStopId() {
+    const r = state.showRoute ? activeRoute() : null;
+    const i = nextStopIndex(r);
+    return i >= 0 ? r.stops[i].placeId : null;
+  }
+
+  function drawRoute() {
+    const r = state.showRoute ? activeRoute() : null;
+    if (!r) { map.setRoute(null); return; }
+    const next = nextStopIndex(r);
+    map.setRoute(r.stops.map((s, i) => ({ s, i, p: placeById(s.placeId) }))
+      .filter(({ p }) => p && hasCoords(p))
+      .map(({ s, i, p }) => ({ lat: p.lat, lng: p.lng, number: i + 1, visited: s.visited, next: i === next, title: `Stop ${i + 1}: ${p.name}` })));
   }
 
   function updateRadius() {
@@ -88,6 +105,7 @@ export function initMapScreen(root) {
     lastNearby = state.nearbyMinutes;
   });
   on('settings', render);
+  on('routes', render);
   on('trip', () => { fitted = false; selectedId = null; });
   let firstFix = true;
   on('position', () => {
@@ -101,7 +119,15 @@ export function initMapScreen(root) {
   });
 
   render();
-  return { map, refreshSize: () => map.refreshSize(), showCard };
+  /** Called from the Route tab's "View on map": zoom to the route's stops. */
+  function fitRoute() {
+    const r = activeRoute();
+    if (!r) return;
+    const pts = r.stops.map((s) => placeById(s.placeId)).filter((p) => p && hasCoords(p));
+    if (pts.length) map.fitPoints(pts);
+  }
+
+  return { map, refreshSize: () => map.refreshSize(), showCard, fitRoute };
 }
 
 function desireLabel(p) {

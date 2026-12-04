@@ -1,16 +1,17 @@
 // app.js: start-up, sign-in, and switching between the Map | List | Trip tabs.
-// (The Route tab arrives in Phase 5.)
+// Tabs: Map | List | Route | Trip.
 
 import { isConfigured } from './config.js';
 import { api } from './api.js';
 import { getSession, saveSession, clearSession, renderSignInButton, disableGoogleAutoSelect } from './auth.js';
 import { el, $, toast, withBusy } from './ui.js';
-import { state, on, loadSettings, loadTrips, loadCriteria, loadCheckIns, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch, startPolling, stopPolling } from './store.js';
+import { state, on, loadSettings, loadTrips, loadCriteria, loadCheckIns, loadRoutes, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch, startPolling, stopPolling } from './store.js';
 import { initMapScreen } from './map-screen.js';
 import { initListScreen } from './list-screen.js';
 import { initTripScreen } from './trip-screen.js';
+import { initRouteScreen } from './route-screen.js';
 
-const TABS = ['map', 'list', 'trip'];
+const TABS = ['map', 'list', 'route', 'trip'];
 let mapScreen = null;
 let screensBuilt = false;
 
@@ -79,6 +80,9 @@ function buildScreens() {
   initListScreen($('#screen-list'), {
     onShowOnMap: (place, switchTab = true) => { if (switchTab) showTab('map'); },
   });
+  initRouteScreen($('#screen-route'), {
+    onShowOnMap: () => { showTab('map'); requestAnimationFrame(() => mapScreen?.fitRoute()); },
+  });
   initTripScreen($('#screen-trip'), { onSignOut: signOut });
 }
 
@@ -109,7 +113,7 @@ function showTab(tab) {
 
 async function refresh(btn) {
   await withBusy(btn, async () => {
-    await Promise.all([reloadPlaces(), loadSettings(), loadCriteria(), loadCheckIns()]);
+    await Promise.all([reloadPlaces(), loadSettings(), loadCriteria(), loadCheckIns(), loadRoutes()]);
   });
 }
 

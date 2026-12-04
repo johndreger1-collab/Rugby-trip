@@ -1,5 +1,35 @@
 # Rugby Trip Companion
 
+## Phase 5 update (route builder)
+
+The site files are now pushed straight to GitHub, so there's nothing to upload. You only update Apps Script.
+
+**A. Apps Script.** Allow about 5 minutes.
+
+1. Replace the contents of **`Data`**, **`Code`** and **`Tests`** with `backend/Data.gs`, `backend/Code.gs` and `backend/Tests.gs` from this repo. On GitHub: open the file → **Raw** → select all → copy. `Auth`, `Geo` and `Spike` are unchanged.
+2. Save. Run **testAll**: every line should say `PASS` (about 125 checks).
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. Check it on both phones** (incognito the first time). The top bar should show **v9**, and the tab bar now has **Map · List · Route · Trip**.
+
+| Check | Expect |
+|---|---|
+| **Route** tab → **＋ Create a route** | Name it, e.g. "Saturday crawl" |
+| **＋ Add stops** | The places, nearest first. Tap several; each shows ✓ once it's on the route |
+| Four pubs or bars in a row | A yellow warning: "Stops 1–4: 4 drink stops in a row, no food" |
+| **↑ / ↓** on a stop | It moves at once. A food stop between the drinks clears the warning |
+| Between stops | "↓ ~6 min walk", and a total at the top. All estimates |
+| **Next stop** card → **✓ Visited** | That stop gets a ✓ and fades; the next one becomes the Next stop |
+| **✕** on a stop → **Undo** | The stop is removed, then comes back in the same place |
+| Any place card → **＋ Add to route** | It's added at the end ("as stop N"); the button changes to "On … (stop N) · remove" |
+| **🗺 View on map** | A dashed line between stops (straight lines, so approximate), numbered stops, the next stop in orange, visited ones with a ✓ |
+| **Open in Google Maps** | Walking directions from where you are through the unvisited stops. Over 9 stops, it offers legs ("Leg 1: you → Pub 5") to open one after another |
+| **Both of you reorder or add at the same moment** | The second phone shows "Your mate changed this route a moment ago. Your change was added to theirs." Neither change is lost |
+| Your mate edits the route | It updates on your phone within about 20 seconds |
+| ✎ / ＋ / 🗑 at the top | Rename, add another route, or delete one. The places themselves are never deleted |
+
+---
+
 ## Phase 4 update (live sync, nearby, check-ins)
 
 **A. Apps Script.** Allow about 5 minutes.
@@ -244,6 +274,7 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/place-form.js` | Add place three ways, edit details, move pin |
 | `js/rate-form.js` | Rating form built from the Criteria tab, with live score |
 | `js/checkin.js` | Check in sheet (where are you), drink/food buttons, mood, tally |
+| `js/route-screen.js` | Route tab: stops, reorder, visited, rhythm warning, walking estimates, Google Maps legs |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |
