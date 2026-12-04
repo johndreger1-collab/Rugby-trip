@@ -10,6 +10,7 @@ function testAll() {
   testPhase3();
   testPhase4();
   testPhase5();
+  testPhase6();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -348,6 +349,78 @@ function testPhase5() {
     deleteTripForTests_(other.tripId);
   } catch (e) {
     check_('testPhase5 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Phase 6: settings checks, criteria editing rules, CSV parsing, imports, removing members. */
+function testPhase6() {
+  var owner = { email: 'owner6@test.invalid', displayName: 'Owner' };
+  var mate = { email: 'mate6@test.invalid', displayName: 'Mate' };
+  var tripId = null;
+  try {
+    // Settings validation (pure, nothing saved)
+    expectError_('settings: refresh under 10 s refused', 'VALIDATION', function () { validateSettings_({ RefreshSeconds: 1 }); });
+    expectError_('settings: bands must go up', 'VALIDATION', function () { validateSettings_({ ScoreAmber: 20 }); });
+    expectError_('settings: currency is 3 letters', 'VALIDATION', function () { validateSettings_({ Currency: 'Pounds' }); });
+    var okSettings = validateSettings_({ Currency: 'eur', DetourFactor: 1.4 });
+    check_('settings: valid values pass and are tidied', okSettings.Currency === 'EUR' && okSettings.DetourFactor === '1.4');
+
+    // Criteria editing rules (pure)
+    var existing = [{ key: 'food', label: 'Food', weight: 1 }, { key: 'value', label: 'Value', weight: 1 }];
+    var n = normalizeCriteria_('Restaurant', [{ key: 'food', label: 'Food quality', weight: 2 }, { label: 'Staff knowledge' }], existing);
+    check_('criteria: existing key kept with new label', n[0].key === 'food' && n[0].label === 'Food quality' && n[0].weight === 2);
+    check_('criteria: new question gets a key from its label', n[1].key === 'staff_knowledge' && n[1].active === true);
+    check_('criteria: missing question is hidden, not deleted', n.some(function (c) { return c.key === 'value' && c.active === false; }));
+    expectError_('criteria: at least one switched on', 'VALIDATION', function () { normalizeCriteria_('Restaurant', [{ key: 'food', label: 'Food', active: false }], existing); });
+
+    // CSV parser
+    var grid = parseCsv_('Name,Notes\r\n"Bar, The","He said ""hi"""\n\nPlain,x');
+    check_('csv: quotes, commas, blank lines', grid.length === 3 && grid[1][0] === 'Bar, The' && grid[1][1] === 'He said "hi"' && grid[2][0] === 'Plain');
+
+    check_('seed cities include Edinburgh (29)', getSeedCities(owner).some(function (c) { return c.city === 'Edinburgh' && c.count === 29; }));
+
+    var trip = createTrip(owner, { city: 'Edinburgh' });
+    tripId = trip.tripId;
+    addMember(owner, { tripId: tripId, email: mate.email, displayName: 'Mate' });
+
+    // CSV import
+    var csv = 'Name,Category,Area,Lat,Lng,Local tags,Notes\n' +
+      'CSV With Coords,Pub,Old Town,55.95,-3.19,"hidden_gem,great_guinness",Has coords\n' +
+      'The Bow Bar,whisky bar,Old Town,,,,Looked up\n' +
+      'Bad Category,Nightclub,,,,,\n' +
+      'CSV With Coords,Pub,,,,,Duplicate\n' +
+      'Half Coords,Pub,,55.9,,,';
+    var imp = importCsv(mate, { tripId: tripId, csvText: csv });
+    check_('csv import: 2 added', imp.added === 2, JSON.stringify(imp));
+    check_('csv import: 3 skipped with reasons', imp.skipped.length === 3 && imp.skipped.some(function (x) { return /Nightclub/.test(x.reason); }) && imp.skipped.some(function (x) { return /already/.test(x.reason); }));
+    check_('csv import: blank coords looked up or listed', imp.geocoded + imp.unmatched.length === 1);
+    var placesNow = getPlaces(owner, { tripId: tripId });
+    var withCoords = placesNow.filter(function (p) { return p.name === 'CSV With Coords'; })[0];
+    check_('csv import: given coords kept and confirmed, tags parsed', withCoords && withCoords.lat === 55.95 && withCoords.coordConfirmed === true && withCoords.localTags.length === 2 && withCoords.source === 'Own');
+    var bow = placesNow.filter(function (p) { return p.name === 'The Bow Bar'; })[0];
+    check_('csv import: looked-up pin left unconfirmed', bow && bow.category === 'Whisky_Bar' && bow.coordConfirmed === false);
+    expectError_('csv import: needs Name and Category columns', 'VALIDATION', function () { importCsv(mate, { tripId: tripId, csvText: 'Title,Kind\nx,y' }); });
+
+    // Seed import (looks up 29 places with Google: takes a little while)
+    var seed = importSeed(owner, { tripId: tripId, city: 'Edinburgh' });
+    check_('seed import: 28 added (The Bow Bar was already there)', seed.added === 28, JSON.stringify({ added: seed.added, skipped: seed.skipped.length }));
+    check_('seed import: looked up ' + seed.geocoded + ', ' + seed.unmatched.length + ' need a pin by hand', seed.geocoded + seed.unmatched.length === 28);
+    var seeded = getPlaces(owner, { tripId: tripId }).filter(function (p) { return p.source === 'Seed'; });
+    check_('seed import: every seed pin is unconfirmed', seeded.length === 28 && seeded.every(function (p) { return p.coordConfirmed === false; }));
+    var t2 = getTrip(owner, { tripId: tripId });
+    check_('seed import: venue set from the seed (if Murrayfield was found)', seed.venueSet ? t2.venueLat !== null : true, seed.venueSet || 'not found by lookup');
+    var again = importSeed(owner, { tripId: tripId, city: 'Edinburgh' });
+    check_('seed import twice adds nothing', again.added === 0 && again.skipped.length === 29);
+
+    // Members
+    expectError_('removeMember: not by a member', 'OWNER_ONLY', function () { removeMember(mate, { tripId: tripId, email: owner.email }); });
+    expectError_('removeMember: owner cannot be removed', 'VALIDATION', function () { removeMember(owner, { tripId: tripId, email: owner.email }); });
+    var left = removeMember(owner, { tripId: tripId, email: mate.email });
+    check_('removeMember: mate removed', left.length === 1 && !memberRole_(mate.email, tripId));
+  } catch (e) {
+    check_('testPhase6 crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }

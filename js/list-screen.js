@@ -1,7 +1,8 @@
 // list-screen.js: the same places as the map, as a sortable list with the same filters.
 
 import { el, field } from './ui.js';
-import { state, on, filteredPlaces, walkLabel, distanceMeters, hasCoords, CATEGORY_LABELS, displayedScore } from './store.js';
+import { state, on, filteredPlaces, walkLabel, distanceMeters, hasCoords, CATEGORY_LABELS, displayedScore, matchDay } from './store.js';
+import { matchBanner } from './matchday.js';
 import { openPlaceCard, scoreBadge, statusChip } from './place-card.js';
 import { filterBar } from './filters.js';
 import { ESTIMATE_NOTE } from './geo.js';
@@ -27,7 +28,7 @@ export function initListScreen(root, { onShowOnMap } = {}) {
   const landmarks = el('div', {});
 
   root.append(
-    el('div', { class: 'list-head' }, filterBar(), el('div', { class: 'list-tools' }, field('Sort', sort), summary)),
+    el('div', { class: 'list-head' }, filterBar(), matchBanner(), el('div', { class: 'list-tools' }, field('Sort', sort), summary)),
     list, landmarks);
 
   function row(p) {
@@ -35,9 +36,12 @@ export function initListScreen(root, { onShowOnMap } = {}) {
     const flags = [
       !hasCoords(p) ? el('span', { class: 'flag', title: 'No location yet' }, '📍 no pin') : null,
       hasCoords(p) && !p.coordConfirmed ? el('span', { class: 'flag', title: 'Location not confirmed' }, '📍 check pin') : null,
-      p.hoursNote ? el('span', { class: 'flag', title: p.hoursNote }, '⚠ hours') : null,
+      // Match day: show the whole hours note (section 8); other days just flag it.
+      p.hoursNote ? el('span', { class: 'flag', title: p.hoursNote }, matchDay().active ? `⚠ ${p.hoursNote}` : '⚠ hours') : null,
+      matchDay().active ? (p.matchDayTags || []).filter((t) => ['ticket_only', 'queue_risk', 'cash_only', 'away_fans_welcome'].includes(t))
+        .map((t) => el('span', { class: 'flag flag--match' }, t.replace(/_/g, ' '))) : null,
       p.split ? el('span', { class: 'flag' }, '⚡ split') : null,
-    ].filter(Boolean);
+    ].flat().filter(Boolean);
     return el('li', {}, el('button', {
       class: `place-row${p.status === 'Skipped' ? ' place-row--faded' : ''}`,
       onclick: () => openPlaceCard(p, { onChanged: (saved) => onShowOnMap?.(saved, false) }),

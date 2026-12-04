@@ -1,54 +1,135 @@
-// trip-screen.js: trip details, members, switching and creating trips, sign out.
-// Phase 4 adds the drink tally and mood. (Kickoff countdown, imports and Settings arrive in Phase 6.)
+// trip-screen.js: the Trip tab (section 7). Trip details with a kickoff
+// countdown (owner can edit, incl. venue and lodging), drinks/food/mood,
+// places whose pins need checking, imports, members, display options
+// (colour-blind palette, match-day preview), Settings, switch/new trip, sign out.
 
 import { api } from './api.js';
-import { el, toast, withBusy, field } from './ui.js';
-import { state, on, loadTrips, selectTrip } from './store.js';
+import { el, toast, withBusy, field, chipGroup } from './ui.js';
+import {
+  state, on, loadTrips, selectTrip, hasCoords, setTrip, matchDay, formatDuration, setPalette, setMatchPreview,
+  thresholds, CATEGORY_LABELS,
+} from './store.js';
 import { tallyPanel } from './checkin.js';
+import { openTripEditor } from './trip-edit.js';
+import { openMovePin } from './place-form.js';
+import { importCard } from './import.js';
+import { openSettings } from './settings-screen.js';
 
 export function initTripScreen(root, { onSignOut }) {
   const body = el('div', { class: 'stack' });
   root.append(body);
 
-  function detailsCard() {
+  // ---------- details + kickoff countdown ----------
+  const details = el('section', { class: 'card' });
+  function drawDetails() {
     const t = state.trip;
     if (!t) {
-      return el('section', { class: 'card' }, el('h2', {}, 'No trip yet'),
+      details.replaceChildren(el('h2', {}, 'No trip yet'),
         el('p', { class: 'muted' }, 'Create your first trip below. You become its owner and can add your mate.'));
+      return;
     }
+    const md = matchDay();
+    const countdown = md.kickoff
+      ? (md.msToKickoff > 0 ? `in ${formatDuration(md.msToKickoff)}` : `${formatDuration(md.msToKickoff)} ago`)
+      : '';
     const rows = [
       ['City', t.city], ['Dates', [t.startDate, t.endDate].filter(Boolean).join(' to ')], ['Fixture', t.fixture],
-      ['Kickoff', t.kickoffIso ? new Date(t.kickoffIso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : ''],
-      ['Venue', t.venueName], ['Lodging', t.lodgingName],
+      ['Kickoff', md.kickoff ? `${md.kickoff.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${countdown})` : ''],
+      ['Venue', [t.venueName, t.venueLat !== null && t.venueLat !== undefined ? '📍' : (t.venueName ? '(no pin)' : '')].filter(Boolean).join(' ')],
+      ['Lodging', [t.lodgingName, t.lodgingLat !== null && t.lodgingLat !== undefined ? '📍' : (t.lodgingName ? '(no pin)' : '')].filter(Boolean).join(' ')],
     ].filter((r) => r[1]);
-    return el('section', { class: 'card' },
+    details.replaceChildren(
       el('h2', {}, `${t.city}${t.fixture ? `: ${t.fixture}` : ''}`),
+      md.active ? el('p', { class: 'match-banner match-banner--inline' }, `🏉 Match day${md.preview ? ' (preview)' : ''}`) : null,
       el('dl', { class: 'facts' }, rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
-      el('p', { class: 'muted small' }, `You are the ${t.myRole === 'Owner' ? 'owner' : 'a member'} of this trip.`));
+      t.lodgingLat === null || t.lodgingLat === undefined ? el('p', { class: 'warn-line' }, '🏠 No lodging pin yet, so Get Me Home cannot work out the way back.') : null,
+      t.myRole === 'Owner'
+        ? el('button', { class: 'btn btn--quiet', onclick: () => openTripEditor() }, '✎ Edit trip (kickoff, venue, lodging)')
+        : el('p', { class: 'muted small' }, 'You are a member of this trip. The owner can edit its details.'));
   }
 
-  function membersCard() {
+  // ---------- places whose pins need a look ----------
+  const pins = el('section', { class: 'card stack-sm' });
+  let showAllPins = false;
+  function drawPins() {
+    const list = state.places.filter((p) => !hasCoords(p) || !p.coordConfirmed);
+    pins.hidden = !state.trip || !list.length;
+    if (pins.hidden) return;
+    const shown = showAllPins ? list : list.slice(0, 8);
+    pins.replaceChildren(
+      el('h2', {}, `📍 Pins to check (${list.length})`),
+      el('p', { class: 'muted small' }, 'Looked-up and imported pins can be off by a street. Check each one, or set it if it has none.'),
+      el('ul', { class: 'plain-list' }, shown.map((p) => el('li', { class: 'pin-check' },
+        el('span', {}, el('strong', {}, p.name), el('span', { class: 'muted small' }, ` · ${CATEGORY_LABELS[p.category]}${hasCoords(p) ? '' : ' · no pin'}`)),
+        el('button', { class: 'btn btn--small btn--quiet', onclick: () => openMovePin(p) }, hasCoords(p) ? 'Check pin' : 'Set pin')))),
+      list.length > shown.length ? el('button', { class: 'btn btn--quiet', onclick: () => { showAllPins = true; drawPins(); } }, `Show all ${list.length}`) : null);
+  }
+
+  // ---------- members ----------
+  const members = el('section', { class: 'card' });
+  function drawMembers() {
     const t = state.trip;
-    if (!t) return null;
+    members.hidden = !t;
+    if (!t) return;
+    const owner = t.myRole === 'Owner';
     const email = el('input', { type: 'email', inputmode: 'email', autocomplete: 'off', placeholder: 'mate@gmail.com' });
     const name = el('input', { type: 'text', autocomplete: 'off', maxlength: 60, placeholder: 'First name' });
     const addBtn = el('button', { class: 'btn', type: 'submit' }, 'Add member');
-    const form = t.myRole === 'Owner' ? el('form', {
-      class: 'stack-sm',
-      onsubmit: (e) => {
-        e.preventDefault();
-        if (!email.value.trim()) return toast('Enter their Google email.', 'error');
-        withBusy(addBtn, async () => {
-          t.members = await api('addMember', { tripId: t.tripId, email: email.value.trim(), displayName: name.value.trim() });
-          toast(`${email.value.trim()} added. They can sign in now.`, 'ok', 6000);
-          render();
-        });
-      },
-    }, field('Their Google email', email), field('Their name', name), addBtn) : null;
-    return el('section', { class: 'card' }, el('h2', {}, 'Members'),
-      el('ul', { class: 'plain-list' }, t.members.map((m) => el('li', {}, el('strong', {}, m.displayName), ` · ${m.email}${m.role === 'Owner' ? ' · owner' : ''}`))),
-      form,
-      form ? el('p', { class: 'muted small' }, 'They also need to be a test user in Google Cloud (Google Auth Platform → Audience) to sign in.') : null);
+    members.replaceChildren(
+      el('h2', {}, 'Members'),
+      el('ul', { class: 'plain-list' }, t.members.map((m) => el('li', { class: 'member' },
+        el('span', {}, el('strong', {}, m.displayName), el('span', { class: 'muted small' }, ` · ${m.email}${m.role === 'Owner' ? ' · owner' : ''}`)),
+        owner && m.role !== 'Owner' ? el('button', {
+          class: 'btn btn--small btn--quiet', 'aria-label': `Remove ${m.displayName}`,
+          onclick: (e) => {
+            if (!confirm(`Remove ${m.displayName} from this trip? Their ratings stay.`)) return;
+            withBusy(e.currentTarget, async () => {
+              setTrip({ tripId: t.tripId, members: await api('removeMember', { tripId: t.tripId, email: m.email }) });
+              toast(`${m.displayName} removed`, 'ok');
+            });
+          },
+        }, 'Remove') : null))),
+      owner ? el('form', {
+        class: 'stack-sm',
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (!email.value.trim()) return toast('Enter their Google email.', 'error');
+          withBusy(addBtn, async () => {
+            setTrip({ tripId: t.tripId, members: await api('addMember', { tripId: t.tripId, email: email.value.trim(), displayName: name.value.trim() }) });
+            toast(`${email.value.trim()} added. They can sign in now.`, 'ok', 6000);
+          });
+        },
+      }, field('Their Google email', email), field('Their name', name), addBtn,
+      el('p', { class: 'muted small' }, 'They also need to be a test user in Google Cloud (Google Auth Platform → Audience) to sign in.')) : null);
+  }
+
+  // ---------- display (per phone) ----------
+  const display = el('section', { class: 'card stack-sm' });
+  function drawDisplay() {
+    const t = thresholds();
+    const swatch = (band, label) => el('span', { class: 'key-item' }, el('span', { class: `badge badge--${band}` }, label));
+    display.replaceChildren(
+      el('h2', {}, 'Display (this phone)'),
+      el('div', { class: 'field' }, el('span', { class: 'field__label' }, 'Score colours'),
+        chipGroup({
+          label: 'Score colours', multi: false, selected: new Set([state.palette]),
+          options: [{ value: 'standard', label: 'Standard' }, { value: 'cb', label: 'Colour-blind friendly' }],
+          onChange: (set) => setPalette([...set][0]),
+        })),
+      el('div', { class: 'key-row', 'aria-label': 'Colour key' },
+        swatch('unrated', '–'), swatch('red', `0–${t.red - 1}`), swatch('amber', `${t.red}–${t.amber - 1}`),
+        swatch('lightgreen', `${t.amber}–${t.lightGreen - 1}`), swatch('darkgreen', `${t.lightGreen}+`)),
+      el('p', { class: 'muted small' }, 'Colour-blind friendly uses orange → purple instead of red → green. Every pin also shows its number.'),
+      el('label', { class: 'toggle' },
+        el('input', { type: 'checkbox', checked: state.matchPreview, onchange: (e) => setMatchPreview(e.target.checked) }),
+        el('span', {}, 'Preview match-day mode (to try it before the day)')));
+  }
+
+  // ---------- settings, switch, new trip, account ----------
+  function settingsCard() {
+    return el('section', { class: 'card stack-sm' }, el('h2', {}, 'Settings'),
+      el('p', { class: 'muted small' }, state.me?.isAppOwner ? 'Score bands, walking speed, match-day window, tags and the rating questions.' : 'See the app settings and rating questions (only app owners can change them).'),
+      el('button', { class: 'btn btn--quiet', onclick: openSettings }, '⚙ Open settings'));
   }
 
   function switchCard() {
@@ -89,19 +170,30 @@ export function initTripScreen(root, { onSignOut }) {
         el('a', { class: 'btn btn--quiet', href: 'spike.html' }, 'Diagnostics (spike tests)')));
   }
 
+  // ---------- assemble ----------
+  // Sections that hold their own state (the tally, an import's result) are made
+  // once per trip, so a background refresh never wipes what you are looking at.
   let panel = null;
-  function tallyCard() {
-    if (!state.trip) return null;
-    panel?.destroy();
-    panel = tallyPanel();
-    return el('section', { class: 'card' }, el('h2', {}, 'Drinks, food and mood'), panel.node);
-  }
-
+  let imports = null;
   function render() {
-    body.replaceChildren(...[detailsCard(), tallyCard(), membersCard(), switchCard(), newTripCard(), accountCard()].filter(Boolean));
+    panel?.destroy();
+    panel = state.trip ? tallyPanel() : null;
+    imports = state.trip ? importCard() : null;
+    showAllPins = false;
+    drawDetails(); drawPins(); drawMembers(); drawDisplay();
+    body.replaceChildren(...[
+      details,
+      panel ? el('section', { class: 'card' }, el('h2', {}, 'Drinks, food and mood'), panel.node) : null,
+      pins, imports, members, display, settingsCard(), switchCard(), newTripCard(), accountCard(),
+    ].filter(Boolean));
   }
 
   on('trip', render);
   on('trips', render);
+  on('tripinfo', () => { drawDetails(); drawMembers(); });
+  on('places', drawPins);
+  on('settings', () => { drawDisplay(); drawDetails(); });
+  on('filters', () => { drawDisplay(); drawDetails(); });
+  setInterval(() => { if (!root.hidden) drawDetails(); }, 60000); // countdown
   render();
 }

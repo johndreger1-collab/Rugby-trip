@@ -50,6 +50,12 @@ function getActions_() {
     createRoute: createRoute,
     saveRouteStops: saveRouteStops,
     deleteRoute: deleteRoute,
+    removeMember: removeMember,
+    getAllCriteria: getAllCriteria,
+    saveCriteria: saveCriteria,
+    getSeedCities: getSeedCities,
+    importSeed: importSeed,
+    importCsv: importCsv,
     getSettings: getSettings,
     saveSettings: saveSettings,
     // Geo.gs

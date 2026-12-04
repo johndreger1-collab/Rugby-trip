@@ -4,6 +4,8 @@
 import { el, toast } from './ui.js';
 import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, displayedScore, desireAverage, nearbyRadiusMeters, activeRoute, nextStopIndex, placeById } from './store.js';
 import { openCheckIn } from './checkin.js';
+import { matchBanner } from './matchday.js';
+import { openColourKey } from './colour-key.js';
 import { createMap } from './map.js';
 import { openPlaceCard } from './place-card.js';
 import { openAddPlace, cancelDropPin } from './place-form.js';
@@ -20,7 +22,8 @@ export function initMapScreen(root) {
   const checkInBtn = el('button', { class: 'fab', onclick: () => openCheckIn() }, '✓ Check in');
   const empty = el('div', { class: 'map-empty', hidden: true });
 
-  root.append(el('div', { class: 'map-filters' }, filterBar()), mapEl, banner, empty, el('div', { class: 'fabs' }, locateBtn, addBtn, checkInBtn));
+  const keyBtn = el('button', { class: 'map-key-btn', onclick: openColourKey, 'aria-label': 'Colour key' }, '🎨 Key');
+  root.append(el('div', { class: 'map-filters' }, filterBar(), matchBanner()), mapEl, banner, empty, keyBtn, el('div', { class: 'fabs' }, locateBtn, addBtn, checkInBtn));
 
   let selectedId = null;
   let fitted = false;
@@ -68,7 +71,13 @@ export function initMapScreen(root) {
           : `Nothing within ~${state.nearbyMinutes} min walk (estimate). Try a bigger radius.`));
     updateRadius();
     drawRoute();
-    if (!fitted && map.countPins()) { map.fitAll(); fitted = true; }
+    fitIfReady();
+  }
+
+  // Zoom to the pins once, but only when the map is on screen: fitting a hidden
+  // (zero-size) map zooms right in, which happened after a reload on another tab.
+  function fitIfReady() {
+    if (!fitted && map.countPins() && mapEl.clientWidth > 0 && mapEl.clientHeight > 0) { map.fitAll(); fitted = true; }
   }
 
   /** The next unvisited stop of the route being shown (highlighted like a selected pin). */
@@ -106,6 +115,7 @@ export function initMapScreen(root) {
   });
   on('settings', render);
   on('routes', render);
+  on('tripinfo', render);
   on('trip', () => { fitted = false; selectedId = null; });
   let firstFix = true;
   on('position', () => {
@@ -127,7 +137,7 @@ export function initMapScreen(root) {
     if (pts.length) map.fitPoints(pts);
   }
 
-  return { map, refreshSize: () => map.refreshSize(), showCard, fitRoute };
+  return { map, refreshSize: () => { map.refreshSize(); fitIfReady(); }, showCard, fitRoute };
 }
 
 function desireLabel(p) {

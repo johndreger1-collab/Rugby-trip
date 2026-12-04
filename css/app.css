@@ -307,3 +307,65 @@ details.card > summary { min-height: var(--tap); display: flex; align-items: cen
 }
 .stop-tag--visited { background: #2e7d32; }
 .stop-tag--next { background: #ff6f00; transform: scale(1.2); }
+
+/* ---------- Phase 6: home, match day, trip tools, settings ---------- */
+.home-btn {
+  min-height: 40px; padding: 0 12px; border-radius: 20px; border: 2px solid rgba(255,255,255,.7);
+  background: transparent; color: var(--brand-text); font: 700 15px/1 inherit; cursor: pointer; white-space: nowrap;
+}
+.home-card { display: grid; gap: 8px; }
+.home-card__name { margin: 0; font-size: 20px; font-weight: 800; overflow-wrap: anywhere; }
+.home-card__walk { margin: 0; font-weight: 600; }
+.btn--big { min-height: 60px; font-size: 19px; }
+
+.match-banner {
+  margin: 6px 0 0; padding: 8px 12px; border-radius: 12px; background: #1a237e; color: #fff; font-size: 15px;
+  box-shadow: 0 2px 8px rgba(0,0,0,.25); pointer-events: auto;
+}
+.match-banner--inline { display: inline-block; margin: 0 0 8px; }
+.chips--match .chip-btn { border-color: #1a237e; }
+.flag--match { background: #e8eaf6; color: #1a237e; }
+@media (prefers-color-scheme: dark) { .flag--match { background: #283593; color: #fff; } }
+
+.map-key-btn {
+  position: absolute; z-index: 500; left: 12px; bottom: 112px; min-height: 44px; padding: 0 14px; border-radius: 22px;
+  border: 2px solid var(--border); background: var(--surface); color: var(--text); font: 700 15px/1 inherit; box-shadow: var(--shadow); cursor: pointer;
+}
+.key-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.key-list { display: grid; gap: 8px; }
+.key-line { display: grid; grid-template-columns: 56px 1fr; align-items: center; gap: 10px; }
+
+.pin-check, .member { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.import-result { padding: 10px 12px; border-radius: 10px; background: var(--ok-bg); color: var(--text); }
+.import-result p { margin: 0 0 6px; }
+.loc-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+.settings-group { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px 12px; margin: 0; min-width: 0; display: grid; gap: 4px; }
+.settings-group legend { font-weight: 800; padding: 0 6px; }
+.settings-group input:disabled { opacity: .7; }
+.crit-head, .crit-row { display: grid; grid-template-columns: 1fr 76px 64px; gap: 6px; align-items: center; }
+.crit-row input[type="text"], .crit-row input[type="number"] {
+  min-height: 44px; padding: 6px 8px; border-radius: 8px; border: 2px solid var(--border); background: var(--bg); color: var(--text); font: inherit; width: 100%;
+}
+.crit-row--off input[type="text"] { text-decoration: line-through; opacity: .6; }
+.crit-on { display: flex; align-items: center; gap: 4px; min-height: 44px; font-size: 14px; }
+.crit-on input { width: 22px; height: 22px; }
+
+/* ---------- colour-blind friendly palette (per phone) ----------
+   Orange -> purple (ColorBrewer PuOr, colour-blind safe). Each step is also
+   clearly lighter or darker than the next, so it reads even without hue. */
+:root.palette-cb {
+  --pin-red: #b35806;
+  --pin-amber: #f1a340;
+  --pin-lightgreen: #b2abd2;
+  --pin-darkgreen: #542788;
+}
+.palette-cb .pin--lightgreen span, .palette-cb .badge--lightgreen { color: #1b1035; }
+.palette-cb .pin--amber span, .palette-cb .badge--amber { color: #2a1600; }
+.palette-cb .stop-tag--visited { background: #542788; }
+.palette-cb .status--been { background: #e7e1f3; color: #3b1c66; }
+.palette-cb .status--skipped { background: #fbe3c9; color: #6b3300; }
+@media (prefers-color-scheme: dark) {
+  .palette-cb .status--been { background: #3b2a5c; color: #e7dcff; }
+  .palette-cb .status--skipped { background: #5a3412; color: #ffd9b0; }
+}

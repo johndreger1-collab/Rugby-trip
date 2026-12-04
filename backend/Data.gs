@@ -445,18 +445,50 @@ function getSettings(caller) {
   return readSettings_();
 }
 
-/** Action: app owner only. Only known keys; values are type-checked. */
-function saveSettings(caller, values) {
-  requireAppOwner_(caller);
+// Allowed range for each numeric setting, so a typo cannot break the app
+// (e.g. RefreshSeconds 1 would flood the server; DetourFactor 0 would make every walk 0 min).
+var SETTING_RANGES = {
+  ScoreRed: [1, 99], ScoreAmber: [1, 99], ScoreLightGreen: [1, 100], SplitThreshold: [1, 100],
+  NearbyDefaultMinutes: [1, 60], RefreshSeconds: [10, 300], PacingFoodNudgeDrinks: [1, 20], PacingWindDownHour: [0, 23],
+  WalkMetersPerMinute: [30, 150], DetourFactor: [1, 3], MatchDayWindowHoursBefore: [0, 24], MatchDayWindowHoursAfter: [0, 24],
+  SessionDays: [1, 365]
+};
+
+/** Check and normalise settings changes. Returns { key: cellText }. Throws VALIDATION. */
+function validateSettings_(values) {
   var updates = {};
   SETTINGS_DEFAULTS.forEach(function (d) {
-    if (!has_(values, d[0])) return;
-    var v = values[d[0]];
-    if (typeof d[1] === 'number') updates[d[0]] = String(num_(v, 0, 100000, d[0]));
-    else if (typeof d[1] === 'boolean') updates[d[0]] = bool_(v) ? 'TRUE' : 'FALSE';
-    else if (Array.isArray(d[1])) updates[d[0]] = tags_(v, d[0]);
-    else updates[d[0]] = str_(v, 20, true, d[0]);
+    var key = d[0];
+    if (!has_(values, key)) return;
+    var v = values[key];
+    if (typeof d[1] === 'number') {
+      var r = SETTING_RANGES[key] || [0, 100000];
+      updates[key] = String(num_(v, r[0], r[1], key + ' (' + r[0] + '-' + r[1] + ')'));
+    } else if (typeof d[1] === 'boolean') {
+      updates[key] = bool_(v) ? 'TRUE' : 'FALSE';
+    } else if (Array.isArray(d[1])) {
+      updates[key] = tags_(v, key);
+    } else if (key === 'Currency') {
+      var c = str_(v, 3, true, 'Currency').toUpperCase();
+      if (!/^[A-Z]{3}$/.test(c)) throw appError_('VALIDATION', 'Currency must be a 3-letter code like GBP or EUR.');
+      updates[key] = c;
+    } else {
+      updates[key] = str_(v, 20, true, key);
+    }
   });
+  // The colour bands must go up in order.
+  var cur = readSettings_();
+  var pick = function (k) { return has_(updates, k) ? Number(updates[k]) : cur[k]; };
+  if (!(pick('ScoreRed') < pick('ScoreAmber') && pick('ScoreAmber') < pick('ScoreLightGreen'))) {
+    throw appError_('VALIDATION', 'Score bands must go up: red < amber < light green.');
+  }
+  return updates;
+}
+
+/** Action: app owner only. Only known keys; values are range-checked. */
+function saveSettings(caller, values) {
+  requireAppOwner_(caller);
+  var updates = validateSettings_(values || {});
   withLock_(function () {
     fresh_('Settings');
     var rows = table_('Settings').rows;
@@ -1089,6 +1121,301 @@ function deleteRoute(caller, payload) {
   });
   bumpTripVersion_(tripId);
   return { deleted: true };
+}
+
+// ---------------------------------------------------------------- Phase 6: members, criteria editing, imports
+
+/** Action: trip owner removes a member (not an owner). Their ratings and check-ins stay. */
+function removeMember(caller, payload) {
+  requireTripOwner_(caller, payload.tripId);
+  var email = email_(payload.email);
+  withLock_(function () {
+    fresh_('Members');
+    var role = memberRole_(email, payload.tripId);
+    if (!role) throw appError_('NOT_FOUND', email + ' is not a member of this trip.');
+    if (role === 'Owner') throw appError_('VALIDATION', 'The trip owner cannot be removed.');
+    deleteRecords_('Members', function (m) { return m.TripID === payload.tripId && m.Email.toLowerCase() === email; });
+  });
+  bumpTripVersion_(payload.tripId);
+  return tripMembers_(payload.tripId).map(memberOut_);
+}
+
+/** All criteria (active and hidden) for the Settings editor: { Pub: [{ key, label, weight, active }], ... } */
+function allCriteria_() {
+  var out = {};
+  table_('Criteria').rows.filter(function (c) { return c.CriterionKey; })
+    .sort(function (a, b) { return (a.SortOrder || 0) - (b.SortOrder || 0); })
+    .forEach(function (c) {
+      (out[c.Category] = out[c.Category] || []).push({ key: c.CriterionKey, label: c.Label, weight: c.Weight === null ? 1 : c.Weight, active: !!c.Active });
+    });
+  return out;
+}
+
+/** Action: the Settings editor's view of the questions, including hidden ones. Any member may look. */
+function getAllCriteria(caller) {
+  return allCriteria_();
+}
+
+/** "Staff knowledge" -> "staff_knowledge"; made unique against taken keys. */
+function criterionKey_(label, taken) {
+  var base = String(label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'question';
+  var key = base, n = 2;
+  while (taken[key]) key = base + '_' + (n++);
+  return key;
+}
+
+/**
+ * Check one category's question list. Existing keys are kept (ratings are stored
+ * by key); new questions get a key made from the label. Questions are hidden
+ * (active=false), never deleted, so old ratings keep their meaning.
+ */
+function normalizeCriteria_(category, items, existing) {
+  if (!Array.isArray(items) || !items.length) throw appError_('VALIDATION', 'A category needs at least one question.');
+  if (items.length > 20) throw appError_('VALIDATION', 'At most 20 questions per category.');
+  var known = {};
+  (existing || []).forEach(function (c) { known[c.key] = true; });
+  var taken = {};
+  var out = items.map(function (it) {
+    var label = str_(it.label, 60, true, 'Question');
+    var key = it.key && known[it.key] && !taken[it.key] ? it.key : criterionKey_(label, Object.assign({}, known, taken));
+    taken[key] = true;
+    return { key: key, label: label, weight: num_(it.weight === undefined || it.weight === '' ? 1 : it.weight, 0, 10, 'Weight for ' + label), active: it.active === undefined ? true : bool_(it.active) };
+  });
+  // Anything missing from the list is kept, hidden.
+  (existing || []).forEach(function (c) { if (!taken[c.key]) out.push({ key: c.key, label: c.label, weight: c.weight, active: false }); });
+  if (!out.some(function (c) { return c.active; })) throw appError_('VALIDATION', 'Keep at least one question switched on.');
+  return out;
+}
+
+/** Action: app owner replaces one category's questions. Payload { category, items: [{ key?, label, weight, active }] } */
+function saveCriteria(caller, payload) {
+  requireAppOwner_(caller);
+  var category = oneOf_(payload.category, PLACE_CATEGORIES.filter(function (c) { return c !== 'Anchor'; }), 'Category', true);
+  withLock_(function () {
+    fresh_('Criteria');
+    var list = normalizeCriteria_(category, payload.items, allCriteria_()[category]);
+    var base = table_('Criteria').rows.reduce(function (m, r) { return Math.max(m, r.SortOrder || 0); }, 0);
+    deleteRecords_('Criteria', function (r) { return r.Category === category; });
+    appendRecords_('Criteria', list.map(function (c, i) {
+      return { Category: category, CriterionKey: c.key, Label: c.label, Weight: c.weight, Active: c.active, SortOrder: base + i + 1 };
+    }));
+  });
+  CacheService.getScriptCache().remove('criteria');
+  return allCriteria_()[category];
+}
+
+/** Action: the cities in the Seed tab, with how many places each has. */
+function getSeedCities(caller) {
+  var counts = {};
+  table_('Seed').rows.forEach(function (r) { if (r.City) counts[r.City] = (counts[r.City] || 0) + 1; });
+  return Object.keys(counts).sort().map(function (c) { return { city: c, count: counts[c] }; });
+}
+
+/** A rough box around a city (from one geocode), to keep look-ups in the right place. Null if not found. */
+function cityBounds_(city) {
+  try {
+    var c = geocodePlace_(city);
+    if (!c) return null;
+    return { swLat: c.lat - 0.12, swLng: c.lng - 0.2, neLat: c.lat + 0.12, neLng: c.lng + 0.2 };
+  } catch (e) { return null; }
+}
+
+/** Geocode, but never throw: returns null when nothing (or a quota error) comes back. */
+function tryGeocode_(query, bounds, state) {
+  if (state.quotaHit) return null;
+  try { return geocodePlace_(query, bounds); }
+  catch (e) { if (e.appCode === 'QUOTA') state.quotaHit = true; return null; }
+}
+
+var CATEGORY_ALIASES = {
+  pub: 'Pub', pubs: 'Pub', bar: 'Pub', restaurant: 'Restaurant', restaurants: 'Restaurant', food: 'Restaurant',
+  cocktails: 'Cocktails', cocktail: 'Cocktails', cocktailbar: 'Cocktails', grabandgo: 'Grab_and_Go', grabgo: 'Grab_and_Go', takeaway: 'Grab_and_Go',
+  whiskybar: 'Whisky_Bar', whiskeybar: 'Whisky_Bar', whisky: 'Whisky_Bar', whiskey: 'Whisky_Bar', sight: 'Sight', sights: 'Sight',
+  tasting: 'Tasting', tastings: 'Tasting', anchor: 'Anchor', landmark: 'Anchor', station: 'Anchor'
+};
+
+function categoryFrom_(text) {
+  return CATEGORY_ALIASES[String(text || '').toLowerCase().replace(/[^a-z]/g, '')] || null;
+}
+
+/**
+ * Shared by both imports: turn candidate rows into Places records, skipping names
+ * already in the trip, geocoding rows with no coordinates. Long-running (one
+ * Maps look-up per row), so the geocoding happens before the lock is taken.
+ */
+function importRows_(caller, tripId, rows, source) {
+  var trip = table_('Trips').rows.filter(function (t) { return t.TripID === tripId; })[0];
+  var city = trip ? trip.City : '';
+  var bounds = city ? cityBounds_(city) : null;
+  var state = { quotaHit: false };
+  var have = {};
+  table_('Places').rows.forEach(function (p) { if (p.TripID === tripId) have[p.Name.toLowerCase()] = true; });
+  var now = new Date().toISOString();
+  var out = { records: [], skipped: [], unmatched: [], geocoded: 0 };
+
+  rows.forEach(function (r) {
+    if (have[r.name.toLowerCase()]) { out.skipped.push({ name: r.name, reason: 'already in this trip' }); return; }
+    have[r.name.toLowerCase()] = true;
+    var lat = r.lat, lng = r.lng, coordSource = source === 'Seed' ? 'Seed' : 'Manual', confirmed = source !== 'Seed', address = r.address || '';
+    if (lat === null) {
+      var q = [r.address || r.name, r.address ? '' : r.area, city].filter(String).join(', ');
+      var g = tryGeocode_(q, bounds, state);
+      if (g) {
+        lat = g.lat; lng = g.lng; address = address || g.formattedAddress; out.geocoded++;
+        coordSource = source === 'Seed' ? 'Seed' : 'Geocoded';
+      } else {
+        out.unmatched.push(r.name);
+      }
+      confirmed = false; // a person checks every looked-up pin
+    }
+    out.records.push({
+      PlaceID: Utilities.getUuid(), TripID: tripId, Name: r.name, Category: r.category, Area: r.area || '', Address: address,
+      Lat: lat, Lng: lng, CoordSource: lat === null ? '' : coordSource, CoordConfirmed: lat === null ? false : confirmed,
+      GoogleMapsUrl: r.googleMapsUrl || '', Source: source, DesireToTry: {}, LocalTags: r.localTags || '', MatchDayTags: r.matchDayTags || '',
+      HoursNote: r.hoursNote || '', Notes: r.notes || '', LastVerified: r.lastVerified || '', AddedBy: caller.email, CreatedAt: now, UpdatedAt: now
+    });
+  });
+  if (state.quotaHit) out.quotaNote = 'Google\'s daily look-up limit was reached; places without a pin can be set by hand.';
+  return out;
+}
+
+/** Validate an imported row's optional fields without failing the whole import. */
+function cleanImportRow_(r) {
+  var safe = function (fn) { try { return fn(); } catch (e) { return ''; } };
+  return {
+    name: r.name, category: r.category, area: safe(function () { return str_(r.area, 60, false); }),
+    address: safe(function () { return str_(r.address, 200, false); }),
+    lat: r.lat, lng: r.lng,
+    googleMapsUrl: safe(function () { return mapsUrl_(r.googleMapsUrl); }),
+    localTags: safe(function () { return tags_(r.localTags, 'Local tags'); }),
+    matchDayTags: safe(function () { return tags_(r.matchDayTags, 'Match-day tags'); }),
+    hoursNote: safe(function () { return str_(r.hoursNote, 200, false); }),
+    notes: safe(function () { return str_(r.notes, 1000, false); }),
+    lastVerified: safe(function () { return date_(r.lastVerified, 'Last verified'); })
+  };
+}
+
+/**
+ * Action: copy a city's Seed rows into the trip (Source=Seed, CoordConfirmed=FALSE),
+ * geocoding rows without coordinates. If the trip has no venue yet, the seed's
+ * Anchor marked "trip venue" becomes the venue. Payload { tripId, city }.
+ * Returns { added, skipped: [{ name, reason }], unmatched: [names], geocoded, venueSet }.
+ */
+function importSeed(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var city = str_(payload.city, 80, true, 'City');
+  var seed = table_('Seed').rows.filter(function (r) { return String(r.City).toLowerCase() === city.toLowerCase(); });
+  if (!seed.length) throw appError_('NOT_FOUND', 'No seed list for ' + city + '.');
+  var rows = [];
+  var skipped = [];
+  seed.forEach(function (s) {
+    var category = PLACE_CATEGORIES.indexOf(s.Category) !== -1 ? s.Category : categoryFrom_(s.Category);
+    if (!s.Name || !category) { skipped.push({ name: s.Name || '(no name)', reason: 'unknown category "' + s.Category + '"' }); return; }
+    var row = cleanImportRow_({
+      name: String(s.Name).slice(0, 120), category: category, area: s.Area, googleMapsUrl: s.GoogleMapsUrl,
+      localTags: s.LocalTags, matchDayTags: s.MatchDayTags, hoursNote: s.HoursNote, notes: s.Notes, lastVerified: s.LastVerified
+    });
+    row.lat = s.Lat; row.lng = s.Lat === null ? null : s.Lng;
+    row.venue = /trip venue/i.test(String(s.Notes || ''));
+    rows.push(row);
+  });
+  var res = importRows_(caller, tripId, rows, 'Seed');
+  var venueSet = null;
+  withLock_(function () {
+    fresh_('Places', 'Trips');
+    // Re-check names inside the lock, in case someone imported at the same moment.
+    var have = {};
+    table_('Places').rows.forEach(function (p) { if (p.TripID === tripId) have[p.Name.toLowerCase()] = true; });
+    var fresh = res.records.filter(function (r) { if (have[r.Name.toLowerCase()]) { res.skipped.push({ name: r.Name, reason: 'already in this trip' }); return false; } return true; });
+    appendRecords_('Places', fresh);
+    res.records = fresh;
+    var trip = table_('Trips').rows.filter(function (t) { return t.TripID === tripId; })[0];
+    var venueRow = rows.filter(function (r) { return r.venue; })[0];
+    var venueRec = venueRow && fresh.filter(function (r) { return r.Name === venueRow.name && r.Lat !== null; })[0];
+    if (trip && trip.VenueLat === null && venueRec) {
+      trip.VenueName = trip.VenueName || venueRec.Name;
+      trip.VenueLat = venueRec.Lat; trip.VenueLng = venueRec.Lng;
+      updateRecord_('Trips', trip);
+      venueSet = venueRec.Name;
+    }
+  });
+  invalidatePlaces_(tripId);
+  return { added: res.records.length, skipped: skipped.concat(res.skipped), unmatched: res.unmatched, geocoded: res.geocoded, venueSet: venueSet, note: res.quotaNote || '' };
+}
+
+/** Minimal CSV parser: commas, "quoted, fields", "" for a quote, CRLF or LF. Returns rows of strings. */
+function parseCsv_(text) {
+  var rows = [], row = [], field = '', i = 0, q = false;
+  var t = String(text).replace(/^﻿/, '');
+  while (i < t.length) {
+    var ch = t[i];
+    if (q) {
+      if (ch === '"' && t[i + 1] === '"') { field += '"'; i += 2; continue; }
+      if (ch === '"') { q = false; i++; continue; }
+      field += ch; i++; continue;
+    }
+    if (ch === '"') { q = true; i++; continue; }
+    if (ch === ',') { row.push(field); field = ''; i++; continue; }
+    if (ch === '\r') { i++; continue; }
+    if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
+    field += ch; i++;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+}
+
+var CSV_COLUMNS = {
+  name: 'name', placename: 'name', category: 'category', type: 'category', area: 'area', neighbourhood: 'area', neighborhood: 'area',
+  address: 'address', lat: 'lat', latitude: 'lat', lng: 'lng', lon: 'lng', long: 'lng', longitude: 'lng',
+  googlemapsurl: 'googleMapsUrl', mapsurl: 'googleMapsUrl', googlemaps: 'googleMapsUrl', link: 'googleMapsUrl', url: 'googleMapsUrl',
+  localtags: 'localTags', tags: 'localTags', matchdaytags: 'matchDayTags', hoursnote: 'hoursNote', hours: 'hoursNote', notes: 'notes', note: 'notes'
+};
+
+/**
+ * Action: bulk-add places from CSV text (Source=Own). Needs a header row with at
+ * least Name and Category. Rows with a problem are skipped and reported; the rest
+ * are added. Blank coordinates are looked up. Payload { tripId, csvText }.
+ */
+function importCsv(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var text = str_(payload.csvText, 150000, true, 'CSV');
+  var grid = parseCsv_(text);
+  if (grid.length < 2) throw appError_('VALIDATION', 'The CSV needs a header row and at least one place.');
+  if (grid.length > 201) throw appError_('VALIDATION', 'At most 200 places per import.');
+  var cols = grid[0].map(function (h) { return CSV_COLUMNS[String(h).toLowerCase().replace(/[^a-z]/g, '')] || null; });
+  if (cols.indexOf('name') === -1 || cols.indexOf('category') === -1) {
+    throw appError_('VALIDATION', 'The first row must name the columns, including Name and Category.');
+  }
+  var rows = [], skipped = [];
+  grid.slice(1).forEach(function (cells, i) {
+    var raw = {};
+    cols.forEach(function (c, j) { if (c) raw[c] = String(cells[j] === undefined ? '' : cells[j]).trim(); });
+    var rowNo = i + 2;
+    if (!raw.name) { skipped.push({ name: 'Row ' + rowNo, reason: 'no name' }); return; }
+    var category = categoryFrom_(raw.category);
+    if (!category) { skipped.push({ name: raw.name, reason: 'unknown category "' + (raw.category || '') + '" (row ' + rowNo + ')' }); return; }
+    var lat = null, lng = null;
+    if (raw.lat || raw.lng) {
+      try { var c = latLng_(raw.lat, raw.lng, 'Row ' + rowNo); lat = c.lat; lng = c.lng; }
+      catch (e) { skipped.push({ name: raw.name, reason: e.message }); return; }
+    }
+    var row = cleanImportRow_(Object.assign({}, raw, { name: raw.name.slice(0, 120), category: category }));
+    row.lat = lat; row.lng = lng;
+    rows.push(row);
+  });
+  var res = importRows_(caller, tripId, rows, 'Own');
+  withLock_(function () {
+    fresh_('Places');
+    var have = {};
+    table_('Places').rows.forEach(function (p) { if (p.TripID === tripId) have[p.Name.toLowerCase()] = true; });
+    var fresh = res.records.filter(function (r) { if (have[r.Name.toLowerCase()]) { res.skipped.push({ name: r.Name, reason: 'already in this trip' }); return false; } return true; });
+    appendRecords_('Places', fresh);
+    res.records = fresh;
+  });
+  invalidatePlaces_(tripId);
+  return { added: res.records.length, skipped: skipped.concat(res.skipped), unmatched: res.unmatched, geocoded: res.geocoded, note: res.quotaNote || '' };
 }
 
 // ---------------------------------------------------------------- test-only helper

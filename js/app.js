@@ -10,6 +10,8 @@ import { initMapScreen } from './map-screen.js';
 import { initListScreen } from './list-screen.js';
 import { initTripScreen } from './trip-screen.js';
 import { initRouteScreen } from './route-screen.js';
+import { openGetMeHome } from './home.js';
+import { openTripEditor } from './trip-edit.js';
 
 const TABS = ['map', 'list', 'route', 'trip'];
 let mapScreen = null;
@@ -22,6 +24,7 @@ function showSignIn(message) {
   stopPolling();
   $('#tabbar').hidden = true;
   $('#btn-refresh').hidden = true;
+  $('#btn-home').hidden = true;
   TABS.forEach((t) => { $(`#screen-${t}`).hidden = true; });
   const screen = $('#screen-signin');
   screen.hidden = false;
@@ -67,6 +70,7 @@ async function startSignedIn() {
   buildScreens();
   $('#tabbar').hidden = false;
   $('#btn-refresh').hidden = false;
+  $('#btn-home').hidden = !state.trip;
   startLocationWatch();
   startPolling(); // live sync every RefreshSeconds
   showTab(currentTab());
@@ -136,8 +140,16 @@ async function start() {
   TABS.forEach((t) => $(`#tab-${t}`).addEventListener('click', () => showTab(t)));
   window.addEventListener('hashchange', () => { if (state.me) showTab(currentTab()); });
   $('#btn-refresh').addEventListener('click', (e) => refresh(e.currentTarget));
+  // Get Me Home: always one tap away, on every tab (section 7).
+  $('#btn-home').addEventListener('click', () => {
+    if (!state.trip) return;
+    startLocationWatch();
+    openGetMeHome({ onSetLodging: () => openTripEditor({ focus: 'lodging' }) });
+  });
   window.addEventListener('auth-required', () => { state.me = null; showSignIn('Your session ended. Please sign in again.'); });
   on('trip', updateHeader);
+  on('tripinfo', updateHeader);
+  on('trip', () => { if (state.me) $('#btn-home').hidden = !state.trip; });
   on('sync', () => {
     // Quiet when all is well; a clear marker after two failed refreshes in a row.
     const offline = state.sync.failures >= 2;

@@ -21,6 +21,7 @@ const VIEW_KEY = 'rt.scoreView';
 const NEARBY_KEY = 'rt.nearby';
 const ROUTE_KEY = 'rt.routeId';
 const SHOW_ROUTE_KEY = 'rt.showRoute';
+const PALETTE_KEY = 'rt.palette';
 
 export const state = {
   me: null,            // { email, displayName, isAppOwner }
@@ -42,6 +43,9 @@ export const state = {
   routes: [],          // getRoutes: [{ routeId, name, updatedAt, stops: [{ placeId, visited, note, plannedArrival }] }]
   activeRouteId: loadSaved(ROUTE_KEY, null),
   showRoute: loadSaved(SHOW_ROUTE_KEY, true), // draw the active route on the map
+  palette: loadSaved(PALETTE_KEY, 'standard'),  // 'standard' | 'cb' (colour-blind friendly), per phone
+  matchPreview: false,  // per phone, not saved: try match-day mode before the day
+  matchFilters: { nearGround: false, easyIn: false },
 };
 
 // ---------- tiny event bus ----------
@@ -253,10 +257,16 @@ export function setNearby(minutes) {
 export function filteredPlaces() {
   const cats = state.filters.categories;
   const limit = state.nearbyMinutes;
+  const md = matchDay();
+  const venue = venuePoint();
+  const nearGround = md.active && state.matchFilters.nearGround && venue;
+  const easyIn = md.active && state.matchFilters.easyIn;
   return state.places.filter((p) => {
     if (p.category === 'Anchor') return true;
     if (cats.size && !cats.has(p.category)) return false;
-    if (limit && state.myPos) { const m = walkMinutes(p); return m !== null && m <= limit; }
+    if (limit && state.myPos) { const m = walkMinutes(p); if (m === null || m > limit) return false; }
+    if (nearGround) { const m = legMinutes(venue, p); if (m === null || m > NEAR_GROUND_MINUTES) return false; }
+    if (easyIn && (p.matchDayTags || []).some((t) => HARD_TO_GET_INTO.includes(t))) return false;
     return true;
   });
 }
@@ -614,3 +624,71 @@ export function rhythmWarnings(stops) {
 export function nextStopIndex(route) {
   return route ? route.stops.findIndex((s) => !s.visited) : -1;
 }
+
+// ---------- colour palette (per phone) ----------
+// 'cb' swaps red/amber/green for an orange-to-purple scale that people with
+// red-green colour blindness can tell apart; every step also differs in lightness.
+// Numbers are always on the pins, so colour is never the only signal.
+
+export function applyPalette() {
+  document.documentElement.classList.toggle('palette-cb', state.palette === 'cb');
+}
+
+export function setPalette(p) {
+  state.palette = p === 'cb' ? 'cb' : 'standard';
+  save(PALETTE_KEY, state.palette);
+  applyPalette();
+  emit('settings'); // anything drawing colours redraws
+}
+
+// ---------- match day (section 8) ----------
+
+export const NEAR_GROUND_MINUTES = 15;
+export const HARD_TO_GET_INTO = ['queue_risk', 'ticket_only'];
+
+export function venuePoint() {
+  const t = state.trip;
+  return t && t.venueLat !== null && t.venueLat !== undefined ? { lat: t.venueLat, lng: t.venueLng, name: t.venueName || 'the ground' } : null;
+}
+
+/**
+ * Is match-day mode on? From MatchDayWindowHoursBefore before kickoff to
+ * MatchDayWindowHoursAfter after it, or whenever "preview" is switched on.
+ * Returns { active, preview, kickoff (Date|null), msToKickoff }.
+ */
+export function matchDay() {
+  const k = state.trip?.kickoffIso ? new Date(state.trip.kickoffIso) : null;
+  const ms = k ? k.getTime() - Date.now() : null;
+  const before = setting('MatchDayWindowHoursBefore', 6) * 3600e3;
+  const after = setting('MatchDayWindowHoursAfter', 4) * 3600e3;
+  const inWindow = ms !== null && ms <= before && ms >= -after;
+  return { active: inWindow || state.matchPreview, preview: state.matchPreview && !inWindow, kickoff: k, msToKickoff: ms };
+}
+
+export function setMatchPreview(on) {
+  state.matchPreview = on;
+  emit('filters');
+}
+
+export function setMatchFilter(key, on) {
+  state.matchFilters = { ...state.matchFilters, [key]: on };
+  emit('filters');
+}
+
+/** "2 h 05 min", "3 days 4 h", "45 min". */
+export function formatDuration(ms) {
+  const min = Math.round(Math.abs(ms) / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `${h} h ${String(min % 60).padStart(2, '0')} min`;
+  return `${Math.floor(h / 24)} days ${h % 24} h`;
+}
+
+/** Replace the trip in state after an edit (keeps members if the reply has none). */
+export function setTrip(trip) {
+  state.trip = { ...state.trip, ...trip };
+  state.trips = state.trips.map((t) => (t.tripId === trip.tripId ? { ...t, ...trip } : t));
+  emit('tripinfo'); // details changed; not 'trip', which means a different trip was picked
+}
+
+applyPalette();

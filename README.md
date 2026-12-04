@@ -1,5 +1,32 @@
 # Rugby Trip Companion
 
+## Phase 6 update (trip tools, settings, colour-blind option)
+
+The site is already updated on GitHub. You only update Apps Script.
+
+**A. Apps Script.** Allow about 5 minutes.
+
+1. Replace the contents of **`Data`**, **`Code`** and **`Tests`** with `backend/Data.gs`, `backend/Code.gs` and `backend/Tests.gs` from this repo (open each file on GitHub → **Raw** → select all → copy). `Auth`, `Geo` and `Spike` are unchanged.
+2. Save. Run **testAll**. Every line should say `PASS` (about 150 checks). The Phase 6 test imports the Edinburgh seed list into a test trip, so it takes about a minute: it looks up 29 places with Google. It deletes the test trip at the end.
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. Check it on both phones** (incognito the first time). The top bar should show **v10** and a **🏠 Home** button.
+
+| Check | Expect |
+|---|---|
+| **Trip** tab → **✎ Edit trip** (owner) | Set the kickoff date and time, the venue and the lodging. "Set location" lets you search an address, tap **Use where I am now**, or drag the pin |
+| **🏠 Home** (top bar, any tab) | Your lodging with "~N min walk (estimate)", **Walk me home** and **Public transport**, plus the nearest station or tram stop. With no lodging set, the owner gets a **Set the lodging** button |
+| Within 6 hours before kickoff (or Trip → Display → **Preview match-day mode**) | A blue **🏉 Match day · kickoff in 1 h 40 min** banner on the Map and List, plus chips **🏟 Near the ground** and **🚪 Easy to get into** (hides places tagged queue risk or ticket only). The List shows hours notes in full and flags queue / cash / ticket tags |
+| Trip → **Import places** → Edinburgh → **Import seed list** | Takes up to a minute. "Added 29 places…", and they all appear in **📍 Pins to check**. If the trip had no venue, Murrayfield becomes it |
+| **📍 Pins to check** → **Check pin** | Drag if needed → Confirm. It drops off the list |
+| Trip → Import → paste or choose a CSV | Only Name and Category are required. Places already in the trip are skipped; rows with problems are listed with the reason |
+| Members → **Remove** (owner) | The member is removed from the trip. Their ratings stay |
+| Trip → **⚙ Open settings** | App owners can change score bands, walking speed, Nearby, refresh time, match-day window, currency and tag lists. Bad values are refused with a reason. Everyone else sees them read-only |
+| Settings → **Rating questions** | Pick a category: rename, reweight (2 = counts double), switch off, or **＋ Add question**, then Save. The next rating uses the new questions; old ratings keep their answers |
+| Trip → Display → **Colour-blind friendly** (or the Map's **🎨 Key**) | Score colours switch from red → green to orange → purple, on this phone only. The key explains every pin mark |
+
+---
+
 ## Phase 5 update (route builder)
 
 The site files are now pushed straight to GitHub, so there's nothing to upload. You only update Apps Script.
@@ -275,6 +302,12 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/rate-form.js` | Rating form built from the Criteria tab, with live score |
 | `js/checkin.js` | Check in sheet (where are you), drink/food buttons, mood, tally |
 | `js/route-screen.js` | Route tab: stops, reorder, visited, rhythm warning, walking estimates, Google Maps legs |
+| `js/home.js` | Get Me Home sheet |
+| `js/trip-edit.js` | Owner's trip editor and the location picker (search / my location / drag) |
+| `js/matchday.js` | Match-day banner and countdown |
+| `js/import.js` | Seed list and CSV import |
+| `js/settings-screen.js` | Settings and the rating-question editor |
+| `js/colour-key.js` | Colour key and the colour-blind palette switch |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |
