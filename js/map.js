@@ -29,7 +29,9 @@ function pinIcon({ band, label, kind, extraClass = '' }) {
 }
 
 function addTiles(map, onFirstTiles) {
-  const tiles = L.tileLayer(OSM_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(map);
+  // crossOrigin: tiles are fetched with CORS (OSM allows it), so the offline cache stores
+  // them at their real size instead of as padded "opaque" responses that fill the phone's quota.
+  const tiles = L.tileLayer(OSM_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION, crossOrigin: true }).addTo(map);
   // 'tileload' fires when the first real tile image arrives ('load' can fire before any tile is requested).
   if (onFirstTiles) tiles.once('tileload', onFirstTiles);
   return tiles;

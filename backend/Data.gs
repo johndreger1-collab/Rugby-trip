@@ -865,13 +865,19 @@ function saveRating(caller, r) {
   if (pint !== null && place.Category !== 'Pub') pint = null; // section 4.2: pubs only
   var now = new Date().toISOString();
   var rec = {
-    RatingID: Utilities.getUuid(), PlaceID: placeId, TripID: place.TripID, UserEmail: caller.email.toLowerCase(),
+    RatingID: clientId_(r.ratingId) || Utilities.getUuid(), PlaceID: placeId, TripID: place.TripID, UserEmail: caller.email.toLowerCase(),
     VisitTimestamp: r.visitTimestamp ? dateTime_(r.visitTimestamp, 'Visit time') : now,
     ScoresJSON: scores, PersonScore: personScore_(scores, criteria), WouldReturn: wouldReturn,
     PintPrice: pint === null ? null : Math.round(pint * 100) / 100,
     Notes: str_(r.notes, 1000, false, 'Notes'), CreatedAt: now
   };
-  withLock_(function () { appendRecords_('Ratings', [rec]); });
+  var existing = null;
+  withLock_(function () {
+    fresh_('Ratings');
+    existing = table_('Ratings').rows.filter(function (x) { return x.RatingID === rec.RatingID; })[0] || null; // resent from offline
+    if (!existing) appendRecords_('Ratings', [rec]);
+  });
+  if (existing) return ratingOut_(existing, null);
   invalidatePlaces_(place.TripID);
   return ratingOut_(rec, null);
 }
@@ -968,12 +974,39 @@ function addCheckIn(caller, c) {
   }
   var pos = latLng_(c.lat, c.lng, 'Your location');
   var rec = {
-    CheckInID: Utilities.getUuid(), TripID: tripId, UserEmail: caller.email.toLowerCase(), PlaceID: placeId,
-    Type: type, Value: value, Timestamp: new Date().toISOString(), Lat: pos.lat, Lng: pos.lng
+    CheckInID: clientId_(c.checkInId) || Utilities.getUuid(), TripID: tripId, UserEmail: caller.email.toLowerCase(), PlaceID: placeId,
+    Type: type, Value: value, Timestamp: tapTime_(c.timestamp), Lat: pos.lat, Lng: pos.lng
   };
-  withLock_(function () { appendRecords_('CheckIns', [rec]); });
+  var existing = null;
+  withLock_(function () {
+    // Offline mode: a phone may send the same check-in again (it could not tell the first try
+    // arrived). Same ID = same check-in, so it is stored once.
+    fresh_('CheckIns');
+    existing = table_('CheckIns').rows.filter(function (r) { return r.CheckInID === rec.CheckInID; })[0] || null;
+    if (!existing) appendRecords_('CheckIns', [rec]);
+  });
+  if (existing) {
+    if (existing.UserEmail.toLowerCase() !== rec.UserEmail || existing.TripID !== tripId) throw appError_('VALIDATION', 'That check-in ID is already used.');
+    return checkInOut_(existing);
+  }
   invalidatePlaces_(tripId); // status (Been / Skipped) may change
   return checkInOut_(rec);
+}
+
+/** A phone-made ID (offline mode) if it looks like a UUID, else ''. */
+function clientId_(v) {
+  var s = String(v || '').toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : '';
+}
+
+/**
+ * When it happened: the phone's tap time if it is recent (a drink logged offline is
+ * sent later but still counts at the time it was tapped), otherwise now.
+ */
+function tapTime_(v) {
+  var t = Date.parse(v);
+  var now = Date.now();
+  return !isNaN(t) && t > now - 24 * 3600e3 && t < now + 5 * 60e3 ? new Date(t).toISOString() : new Date(now).toISOString();
 }
 
 /** Action: the trip's check-ins at or after sinceIso (all of them when it is blank), oldest first. */

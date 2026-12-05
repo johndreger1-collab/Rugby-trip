@@ -12,6 +12,7 @@ function testAll() {
   testPhase5();
   testPhase6();
   testPhase7();
+  testOffline();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -480,6 +481,32 @@ function testPhase7() {
     expectError_('exact walk: needs both points', 'VALIDATION', function () { getExactWalkingTime(owner, { tripId: tripId, from: { lat: 55.9 }, to: { lat: 55.9, lng: -3.2 } }); });
   } catch (e) {
     check_('testPhase7 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Offline mode: resending the same check-in or rating stores it once; tap times are kept. */
+function testOffline() {
+  var owner = { email: 'owner8@test.invalid', displayName: 'Owner' };
+  var tripId = null;
+  try {
+    tripId = createTrip(owner, { city: 'Edinburgh' }).tripId;
+    var pub = savePlace(owner, { tripId: tripId, name: 'Offline Pub', category: 'Pub' });
+    var id = Utilities.getUuid();
+    var tapped = new Date(Date.now() - 40 * 60e3).toISOString();
+    var c1 = addCheckIn(owner, { tripId: tripId, type: 'PINT', checkInId: id, timestamp: tapped });
+    var c2 = addCheckIn(owner, { tripId: tripId, type: 'PINT', checkInId: id, timestamp: tapped });
+    check_('check-in resent: stored once', getCheckIns(owner, { tripId: tripId }).length === 1 && c1.checkInId === id && c2.checkInId === id);
+    check_('check-in keeps the tap time', c1.timestamp === tapped);
+    var old = addCheckIn(owner, { tripId: tripId, type: 'PINT', timestamp: '2001-01-01T00:00:00Z' });
+    check_('implausible tap time falls back to now', Date.now() - Date.parse(old.timestamp) < 60e3);
+    var rid = Utilities.getUuid();
+    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: { value: 4 } });
+    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: { value: 4 } });
+    check_('rating resent: stored once', getRatings(owner, { placeId: pub.placeId }).length === 1);
+  } catch (e) {
+    check_('testOffline crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }

@@ -5,7 +5,7 @@ import { isConfigured } from './config.js';
 import { api } from './api.js';
 import { getSession, saveSession, clearSession, renderSignInButton, disableGoogleAutoSelect } from './auth.js';
 import { el, $, toast, withBusy } from './ui.js';
-import { state, on, loadSettings, loadTrips, loadCriteria, loadCheckIns, loadRoutes, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch, startPolling, stopPolling } from './store.js';
+import { state, on, loadSettings, loadTrips, loadCriteria, loadCheckIns, loadRoutes, selectTrip, reloadPlaces, startLocationWatch, stopLocationWatch, startPolling, stopPolling, outbox, flushOutbox, loadSnapshot, clearSnapshot, refreshFromServer } from './store.js';
 import { initMapScreen } from './map-screen.js';
 import { initListScreen } from './list-screen.js';
 import { initTripScreen } from './trip-screen.js';
@@ -48,8 +48,14 @@ async function onIdToken(idToken) {
 }
 
 async function signOut() {
+  if (outbox.size) {
+    await flushOutbox().catch(() => {});
+    if (outbox.size && !confirm(`${outbox.size} change${outbox.size === 1 ? ' has' : 's have'} not been sent yet (no signal). Sign out and lose ${outbox.size === 1 ? 'it' : 'them'}?`)) return;
+  }
   try { await api('logout'); } catch { /* sign out locally anyway */ }
   clearSession();
+  clearSnapshot(); // the trip copy on this phone goes with the account
+  outbox.remove(() => true);
   disableGoogleAutoSelect();
   location.hash = '';
   showSignIn('Signed out.');
@@ -59,6 +65,19 @@ async function signOut() {
 
 async function startSignedIn() {
   $('#screen-signin').hidden = true;
+  // Offline mode: open at once from the trip copy saved on this phone, then refresh
+  // in the background. With no signal the app keeps working from the copy.
+  const savedAt = loadSnapshot(getSession()?.email);
+  if (savedAt) {
+    showApp();
+    refreshFromServer().catch((err) => {
+      if (err.code === 'AUTH_REQUIRED') return; // the sign-in screen takes over
+      state.sync = { ...state.sync, ok: false, failures: Math.max(2, state.sync.failures) };
+      updateSyncStatus();
+      toast(`Offline: showing what this phone saved ${timeAgoShort(savedAt)}.`, 'info', 6000);
+    });
+    return;
+  }
   $('#app-loading').hidden = false;
   try {
     state.me = await api('whoAmI');
@@ -67,7 +86,21 @@ async function startSignedIn() {
   } finally {
     $('#app-loading').hidden = true;
   }
+  showApp();
+}
+
+function timeAgoShort(iso) {
+  const m = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (m < 2) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 48 * 60) return `${Math.round(m / 60)} h ago`;
+  return `on ${new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`;
+}
+
+function showApp() {
   buildScreens();
+  updateHeader();
+  updateSyncStatus();
   $('#tabbar').hidden = false;
   $('#btn-refresh').hidden = false;
   $('#btn-home').hidden = !state.trip;
@@ -94,6 +127,20 @@ function updateHeader() {
   const t = state.trip;
   $('#trip-title').textContent = t ? t.city : 'Rugby Trip';
   $('#trip-sub').textContent = t ? (t.fixture || (t.startDate ? t.startDate : '')) : 'No trip selected';
+}
+
+// ---------- offline status in the top bar ----------
+// Quiet when all is well. "⚠ Offline" after two failed refreshes (or when the phone
+// says so), with how many changes are waiting; "↻ Sending" while they go.
+function updateSyncStatus() {
+  const box = $('#sync-status');
+  const offline = navigator.onLine === false || state.sync.failures >= 2;
+  const waiting = outbox.size;
+  box.hidden = !offline && !waiting;
+  box.textContent = offline
+    ? `⚠ Offline${waiting ? ` · ${waiting} waiting` : ''}`
+    : `↻ Sending ${waiting}…`;
+  box.title = offline ? 'No connection to the server. Changes you make are kept on this phone and sent when you are back online.' : '';
 }
 
 // ---------- tabs ----------
@@ -137,6 +184,8 @@ document.addEventListener('visibilitychange', () => {
 
 async function start() {
   window.__appStarted = true; // tells the start-up check in index.html the code loaded
+  // Offline mode: the service worker keeps the app's files so it opens with no signal.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((err) => console.warn('offline files not available:', err.message));
   TABS.forEach((t) => $(`#tab-${t}`).addEventListener('click', () => showTab(t)));
   window.addEventListener('hashchange', () => { if (state.me) showTab(currentTab()); });
   $('#btn-refresh').addEventListener('click', (e) => refresh(e.currentTarget));
@@ -150,11 +199,10 @@ async function start() {
   on('trip', updateHeader);
   on('tripinfo', updateHeader);
   on('trip', () => { if (state.me) $('#btn-home').hidden = !state.trip; });
-  on('sync', () => {
-    // Quiet when all is well; a clear marker after two failed refreshes in a row.
-    const offline = state.sync.failures >= 2;
-    $('#sync-status').hidden = !offline;
-  });
+  on('sync', updateSyncStatus);
+  on('outbox', updateSyncStatus);
+  window.addEventListener('online', updateSyncStatus);
+  window.addEventListener('offline', updateSyncStatus);
   on('trip', () => startPolling()); // new trip: fetch its version and check-ins now
 
   if (!isConfigured()) {

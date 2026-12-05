@@ -59,6 +59,7 @@ async function callOnce(action, payload, timeoutMs) {
     if (err.name === 'AbortError') throw new ApiError('TIMEOUT', `The server took too long (${action}). Check your signal and try again.`);
     // A CORS failure also lands here. The usual cause is a deployment set to
     // "Anyone with a Google account" instead of "Anyone".
+    if (navigator.onLine === false) throw new ApiError('NETWORK', 'You are offline. This needs signal; try again when you are back online.');
     throw new ApiError('NETWORK', `Could not reach the server (${action}). Check your signal (or the deployment's "Who has access" setting).`);
   } finally {
     lastCallMs = Math.round(performance.now() - started);

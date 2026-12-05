@@ -1,5 +1,32 @@
 # Rugby Trip Companion
 
+## v12: offline mode
+
+The site is already updated on GitHub. **Update Apps Script too:** it lets the server spot a change that was sent twice, and keep the time you actually tapped.
+
+**A. Apps Script.** Replace **`Data`** and **`Tests`** (from `backend/`) → run **testAll** (about 167 PASS) → **Deploy → Manage deployments → pencil → New version**.
+
+**B. What works with no signal** (the top bar shows **v12**)
+
+| | Offline |
+|---|---|
+| Opening the app | ✓ Opens from the phone, almost instantly, with the trip as it was last saved. With signal it does the same, then refreshes in the background |
+| Map | ✓ Pins, your blue dot (GPS needs no data), filters, Nearby. **Map tiles show only for areas you've already looked at**, so browse your area once with signal before you go out |
+| List, place cards, Prev / Next, route, rhythm warning, "~min" estimates | ✓ |
+| +Pint / +Whisky / +Other / +Food, mood, Check in, Mark Been, Skip, Undo | ✓ Shown at once, sent later. Each keeps the time you tapped |
+| Want to try, ratings | ✓ Your score shows at once ("Saved on this phone"); the blended score is finalised when it sends |
+| Route: reorder, visited, add/remove stops, Undo, shorter-order suggestion | ✓ Sent later. If your mate changed the route meanwhile, your edit is redone on top of theirs |
+| Adding/editing places, imports, settings, exact Google times, Get Me Home's exact time, recap | ✗ These need signal and say so ("You are offline…") |
+| Opening Google Maps for directions | Depends on Google Maps' own offline maps |
+
+**The top bar:** **⚠ Offline · 3 waiting** while there's no signal, then nothing once everything's sent (with "✓ Back online: sent 3 saved changes"). Changes wait on the phone even if you close the app. Signing out with unsent changes asks first.
+
+**How it's safe:** every queued change carries its own ID, and the server stores an ID only once. So if the signal drops just after a pint is saved, the resend doesn't log a second one.
+
+**Check it:** open the app with signal and look around the map → airplane mode → close and reopen the app (it should open) → log a pint, mark a stop visited, rate somewhere → the top bar says "⚠ Offline · 3 waiting" → turn airplane mode off → within about 20 seconds it's sent, and your mate sees the pint at the time you tapped it.
+
+---
+
 ## Phase 7 (v1.1) update
 
 The site is already updated on GitHub. You only update Apps Script.
@@ -348,6 +375,8 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/pacing.js` | v1.1 pacing nudges (food stop, time to eat, winding down) |
 | `js/recap.js` | v1.1 trip recap ("best of") and history |
 | `manifest.webmanifest`, `icons/` | Add to Home Screen: app name, colours and icons |
+| `sw.js` | Offline mode: keeps the app's files, Leaflet and the map tiles you've viewed |
+| `js/outbox.js` | Offline mode: the queue of changes waiting for signal |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |

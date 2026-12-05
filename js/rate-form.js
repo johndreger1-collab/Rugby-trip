@@ -5,7 +5,7 @@
 
 import { api } from './api.js';
 import { el, toast, withBusy, openSheet, chipGroup, field } from './ui.js';
-import { state, setting, reloadPlaces, thresholds, CATEGORY_LABELS } from './store.js';
+import { state, setting, thresholds, CATEGORY_LABELS, submitRating } from './store.js';
 import { scoreBand } from './map.js';
 
 const LEVELS = [
@@ -47,8 +47,9 @@ export async function openRateForm(place, { mode = 'new', onSaved, onSaveNext } 
 
   let previous = null;
   if (mode === 'edit') {
-    const all = await withBusy(null, () => api('getRatings', { placeId: place.placeId }));
-    if (!all) return;
+    let all = null;
+    try { all = await api('getRatings', { placeId: place.placeId }); }
+    catch (err) { toast(`Could not load your earlier answers (${err.message}). Starting a new rating instead.`, 'error', 6000); all = []; }
     previous = all.find((r) => r.email.toLowerCase() === state.me.email.toLowerCase()) || null;
     if (!previous) mode = 'new';
   }
@@ -114,7 +115,9 @@ export async function openRateForm(place, { mode = 'new', onSaved, onSaveNext } 
   async function submit() {
     if (saveNextBtn) saveNextBtn.disabled = true;
     await withBusy(thenNext ? saveNextBtn : saveBtn, async () => {
-      const saved = await api('saveRating', {
+      // Online: saved on the server (which works out the blended score and split).
+      // No signal: kept on the phone and sent later (see store.submitRating).
+      const saved = await submitRating({
         placeId: place.placeId,
         scores: answers,
         wouldReturn: [...wouldReturn][0] || '',
@@ -122,9 +125,9 @@ export async function openRateForm(place, { mode = 'new', onSaved, onSaveNext } 
         notes: notes.value.trim(),
         visitTimestamp: mode === 'edit' && previous ? previous.visitTimestamp : undefined,
       });
-      await reloadPlaces(); // status, blended score and split flag are worked out on the server
       sheet.close();
-      toast(saved.personScore === null ? 'Saved (no score: everything skipped)' : `Saved: your score ${saved.personScore}`, 'ok');
+      const scoreText = saved.personScore === null ? 'no score: everything skipped' : `your score ${saved.personScore}`;
+      toast(saved.queued ? `Saved on this phone (${scoreText}). It will send when you have signal.` : `Saved: ${scoreText}`, 'ok', saved.queued ? 6000 : 4500);
       if (thenNext && onSaveNext) onSaveNext(saved); else onSaved?.(saved);
     }, () => { thenNext = false; });
     if (saveNextBtn) saveNextBtn.disabled = false;

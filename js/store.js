@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { CONFIG } from './config.js';
 import { haversineMeters, walkMinutesEstimate, formatWalk } from './geo.js';
 import { toast } from './ui.js';
+import { createOutbox, uuid, isNetworkError } from './outbox.js';
 
 export const CATEGORY_LABELS = {
   Pub: 'Pub', Restaurant: 'Restaurant', Grab_and_Go: 'Grab&Go', Cocktails: 'Cocktails',
@@ -125,22 +126,16 @@ export function desireAverage(p) {
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
-// ---------- desire to try: instant on screen, saved in the background ----------
-// Each tap updates the screen at once. Only one save per place is in flight;
-// taps made meanwhile collapse into one follow-up save of the LAST value.
-
-const desireSaves = new Map(); // placeId -> { pending, inFlight, latest }
+// ---------- desire to try: instant on screen, saved via the outbox ----------
+// Each tap updates the screen at once. The outbox keeps only the LAST tap per
+// place (key), sends it when it can, and survives having no signal.
 
 export function setDesire(placeId, value) {
   const p = placeById(placeId);
   if (!p) return;
   applyMyDesire(p, value);
   emit('places');
-  const job = desireSaves.get(placeId) || { pending: undefined, inFlight: false, latest: value };
-  job.pending = value;
-  job.latest = value;
-  desireSaves.set(placeId, job);
-  if (!job.inFlight) flushDesire(placeId, job);
+  outbox.add('desire', { placeId, value }, { key: `desire:${placeId}`, label: '"Want to try"' });
 }
 
 function applyMyDesire(p, value) {
@@ -149,29 +144,12 @@ function applyMyDesire(p, value) {
   p.desireToTry = map;
 }
 
-async function flushDesire(placeId, job) {
-  job.inFlight = true;
-  while (job.pending !== undefined) {
-    const value = job.pending;
-    job.pending = undefined;
-    try {
-      const res = await api('setDesireToTry', { placeId, value });
-      const p = placeById(placeId);
-      if (p && job.pending === undefined) { p.desireToTry = res.desireToTry; emit('places'); } // includes the mate's latest
-    } catch (err) {
-      if (job.pending === undefined) {
-        toast(`"Want to try" not saved: ${err.message}`, 'error', 6000);
-        reloadPlaces().catch(() => {}); // show what the server really has
-      }
-    }
+/** After a reload, keep changes still waiting to be sent, so the screen does not flick back. */
+function reapplyPending() {
+  for (const e of outbox.items) {
+    if (e.kind === 'desire') { const p = placeById(e.payload.placeId); if (p) applyMyDesire(p, e.payload.value); }
+    if (e.kind === 'rating') applyLocalRating(e.payload);
   }
-  job.inFlight = false;
-  desireSaves.delete(placeId);
-}
-
-/** After a reload, keep taps that are still being saved, so the screen does not flick back. */
-function reapplyPendingDesires() {
-  desireSaves.forEach((job, placeId) => { const p = placeById(placeId); if (p) applyMyDesire(p, job.latest); });
 }
 
 // ---------- trips ----------
@@ -213,7 +191,8 @@ export async function reloadPlaces() {
   const places = await api('getPlaces', { tripId });
   if (state.trip?.tripId !== tripId) return; // trip switched meanwhile
   state.places = places;
-  reapplyPendingDesires();
+  reapplyPending();
+  applyLocalStatus(false);
   state.placesLoadedAt = new Date().toISOString();
   emit('places');
 }
@@ -310,8 +289,12 @@ export async function loadCheckIns() {
   const tripId = state.trip.tripId;
   const list = await api('getCheckIns', { tripId });
   if (state.trip?.tripId !== tripId) return;
-  state.checkIns = list;
+  // Keep my check-ins that are still waiting in the outbox (not on the server yet).
+  const onServer = new Set(list.map((c) => c.checkInId));
+  const waiting = state.checkIns.filter((c) => c.pending && !onServer.has(c.checkInId));
+  state.checkIns = [...list, ...waiting].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   emit('checkins');
+  applyLocalStatus();
 }
 
 function mergeCheckIns(list) {
@@ -369,26 +352,38 @@ export function myMark(placeId, type) {
  * copy replaces the local one when it arrives. Returns the saved check-in.
  */
 export async function logCheckIn(type, { placeId = '', value = '' } = {}) {
+  // UNDO of something that never left the phone: just take it out of the queue.
+  if (type === 'UNDO' && outbox.remove((e) => e.kind === 'checkin' && e.payload.checkInId === value)) {
+    state.checkIns = state.checkIns.filter((c) => c.checkInId !== value);
+    emit('checkins');
+    applyLocalStatus();
+    return { checkInId: null, type, value, pending: true };
+  }
   const pos = state.myPos;
-  const saved = await api('addCheckIn', {
-    tripId: state.trip.tripId, type, placeId, value,
-    lat: pos ? pos.lat : null, lng: pos ? pos.lng : null,
-  });
-  mergeCheckIns([saved]);
+  const local = {
+    checkInId: uuid(), tripId: state.trip.tripId, email: me(), placeId: type === 'UNDO' ? (state.checkIns.find((c) => c.checkInId === value)?.placeId || '') : placeId,
+    type, value, timestamp: new Date().toISOString(), lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, pending: true,
+  };
+  // Shown at once (tally, status, Undo all work offline); the outbox sends it with the same ID and tap time.
+  state.checkIns = [...state.checkIns, local].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   emit('checkins');
   if (['ARRIVE', 'SKIP', 'UNDO', 'LEAVE'].includes(type)) applyLocalStatus();
-  return saved;
+  outbox.add('checkin', {
+    tripId: local.tripId, type, placeId: local.placeId, value, lat: local.lat, lng: local.lng,
+    checkInId: local.checkInId, timestamp: local.timestamp,
+  }, { label: type === 'MOOD' ? 'mood' : type.toLowerCase().replace('_', ' ') });
+  return local;
 }
 
 /** Re-derive Want / Been / Skipped from check-ins + ratings (same rule as the server, section 5.2). */
-function applyLocalStatus() {
+function applyLocalStatus(notify = true) {
   const active = activeCheckIns();
   for (const p of state.places) {
     const arrived = active.some((c) => c.placeId === p.placeId && c.type === 'ARRIVE');
     const skipped = active.some((c) => c.placeId === p.placeId && c.type === 'SKIP');
     p.status = arrived || (p.personScores || []).length ? 'Been' : (skipped ? 'Skipped' : 'Want');
   }
-  emit('places');
+  if (notify) emit('places');
 }
 
 // ---------- live sync ----------
@@ -414,13 +409,22 @@ async function pollTick() {
   polling = true;
   const tripId = state.trip.tripId;
   try {
-    const latest = state.checkIns.length ? state.checkIns[state.checkIns.length - 1].timestamp : '';
+    // Only check-ins the server has confirmed count for "since" (waiting ones have phone times).
+    const confirmed = state.checkIns.filter((c) => !c.pending);
+    const latest = confirmed.length ? confirmed[confirmed.length - 1].timestamp : '';
     const res = await api('poll', { tripId, sinceIso: latest });
     if (state.trip?.tripId === tripId) {
       if (mergeCheckIns(res.checkIns)) { emit('checkins'); applyLocalStatus(); }
+      // Back online with changes waiting: send them first, so the reload below includes them.
+      if (outbox.size) await flushOutbox();
       if (state.version !== null && res.version !== state.version) {
-        // Routes are extra: if they fail (e.g. Apps Script not updated yet), places still refresh.
-        await Promise.all([reloadPlaces(), loadRoutes().catch((err) => console.warn('routes not refreshed:', err.message))]);
+        // Something changed. Check-ins reload in full, because one sent late from an offline
+        // phone carries its earlier tap time. Routes are extra: if they fail, places still refresh.
+        await Promise.all([
+          reloadPlaces(),
+          loadCheckIns().catch(() => {}),
+          loadRoutes().catch((err) => console.warn('routes not refreshed:', err.message)),
+        ]);
       }
       state.version = res.version;
       // An app owner changed Settings or the rating questions (e.g. turned pacing nudges on).
@@ -431,6 +435,7 @@ async function pollTick() {
         state.settingsVersion = res.settingsVersion;
       }
       state.sync = { ok: true, lastAt: Date.now(), failures: 0 };
+      saveSnapshot();
     }
   } catch (err) {
     state.sync = { ...state.sync, ok: false, failures: state.sync.failures + 1 };
@@ -495,8 +500,9 @@ export async function loadRoutes() {
   const list = await api('getRoutes', { tripId });
   if (state.trip?.tripId !== tripId) return;
   list.forEach((r) => confirmedRoutes.set(r.routeId, cloneRoute(r)));
-  // Keep the on-screen copy of a route that still has saves in flight.
-  state.routes = list.map((r) => (routeQueues.get(r.routeId)?.pending ? routeById(r.routeId) || r : r));
+  // Keep the on-screen copy of a route that still has saves in flight, and replay
+  // edits waiting in the outbox (made offline) on top of the server's copy.
+  state.routes = list.map((r) => (routeQueues.get(r.routeId)?.pending ? routeById(r.routeId) || r : withQueuedEdits(r)));
   if (!state.routes.some((r) => r.routeId === state.activeRouteId)) state.activeRouteId = state.routes[0]?.routeId || null;
   emit('routes');
 }
@@ -548,11 +554,19 @@ export function editRoute(routeId, op, newName) {
 
   const q = routeQueues.get(routeId) || { chain: Promise.resolve(), pending: 0 };
   q.pending++;
-  q.chain = q.chain.then(() => sendRouteEdit(routeId, op, newName)).finally(() => {
+  q.chain = q.chain.then(async () => {
+    // Edits already waiting offline go first, so they stay in order.
+    if (outbox.find((e) => e.kind === 'route' && e.payload.routeId === routeId)) { queueRouteEdit(routeId, op, newName); return; }
+    try {
+      await sendRouteEdit(routeId, op, newName);
+    } catch (err) {
+      if (isNetworkError(err)) queueRouteEdit(routeId, op, newName); // offline: keep it and send later
+    }
+  }).finally(() => {
     q.pending--;
     if (!q.pending) {
       const confirmed = confirmedRoutes.get(routeId);
-      if (confirmed) { state.routes = state.routes.map((r) => (r.routeId === routeId ? cloneRoute(confirmed) : r)); emit('routes'); }
+      if (confirmed) { state.routes = state.routes.map((r) => (r.routeId === routeId ? withQueuedEdits(cloneRoute(confirmed)) : r)); emit('routes'); }
     }
   });
   routeQueues.set(routeId, q);
@@ -576,6 +590,7 @@ async function sendRouteEdit(routeId, op, newName) {
         if (attempt === 0) toast(`${err.message} Your change was added to theirs.`, 'info', 5000);
         continue;
       }
+      if (isNetworkError(err)) throw err; // the caller keeps it for later
       if (err.code === 'NOT_FOUND') { await loadRoutes().catch(() => {}); }
       toast(`Route not saved: ${err.message}`, 'error', 7000);
       return; // the queue's finally puts the last confirmed copy back on screen
@@ -584,20 +599,58 @@ async function sendRouteEdit(routeId, op, newName) {
   toast('Route not saved: it kept changing. Try again.', 'error', 7000);
 }
 
-// Small, reusable edits (all by placeId).
+/** Keep a route edit for later (offline). Needs the op's saveable description. */
+function queueRouteEdit(routeId, op, newName) {
+  if (!op.desc) { toast('Route change not saved (no signal). Try again when you are back online.', 'error', 6000); return; }
+  outbox.add('route', { routeId, op: op.desc, newName: newName || '' }, { label: 'route change' });
+}
+
+/** A route with the edits still waiting in the outbox applied (what you expect to see). */
+function withQueuedEdits(route) {
+  let r = route;
+  for (const e of outbox.items) {
+    if (e.kind !== 'route' || e.payload.routeId !== route.routeId) continue;
+    const op = opFromDesc(e.payload.op);
+    if (!op) continue;
+    r = { ...r, stops: op(r.stops.map((x) => ({ ...x }))), name: e.payload.newName || r.name };
+  }
+  return r;
+}
+
+function opFromDesc(desc) {
+  const make = routeOps[desc?.type];
+  return make ? make(...(desc.args || [])) : null;
+}
+
+// Small, reusable edits (all by placeId). Each carries a saveable description
+// (op.desc) so it can wait in the outbox while offline and be replayed later.
+const described = (type, args, fn) => Object.assign(fn, { desc: { type, args } });
+const newStop = (placeId) => ({ placeId, visited: false, note: '', plannedArrival: '' });
 export const routeOps = {
-  add: (placeId) => (stops) => (stops.some((s) => s.placeId === placeId) ? stops : [...stops, { placeId, visited: false, note: '', plannedArrival: '' }]),
-  remove: (placeId) => (stops) => stops.filter((s) => s.placeId !== placeId),
-  move: (placeId, delta) => (stops) => {
+  add: (placeId) => described('add', [placeId], (stops) => (stops.some((s) => s.placeId === placeId) ? stops : [...stops, newStop(placeId)])),
+  remove: (placeId) => described('remove', [placeId], (stops) => stops.filter((s) => s.placeId !== placeId)),
+  move: (placeId, delta) => described('move', [placeId, delta], (stops) => {
     const i = stops.findIndex((s) => s.placeId === placeId);
     const j = i + delta;
     if (i < 0 || j < 0 || j >= stops.length) return stops;
     const copy = [...stops];
     [copy[i], copy[j]] = [copy[j], copy[i]];
     return copy;
-  },
-  setVisited: (placeId, visited) => (stops) => stops.map((s) => (s.placeId === placeId ? { ...s, visited } : s)),
-  rename: () => (stops) => stops,
+  }),
+  setVisited: (placeId, visited) => described('setVisited', [placeId, visited], (stops) => stops.map((s) => (s.placeId === placeId ? { ...s, visited } : s))),
+  /** Put a stop back at a position (Undo of a remove). */
+  insertAt: (placeId, index) => described('insertAt', [placeId, index], (stops) => {
+    if (stops.some((s) => s.placeId === placeId)) return stops;
+    const copy = [...stops];
+    copy.splice(Math.min(index, copy.length), 0, newStop(placeId));
+    return copy;
+  }),
+  /** These stops in this order first, anything else after (the shorter-order suggestion). */
+  reorder: (ids) => described('reorder', [ids], (stops) => [
+    ...ids.map((id) => stops.find((s) => s.placeId === id)).filter(Boolean),
+    ...stops.filter((s) => !ids.includes(s.placeId)),
+  ]),
+  rename: () => described('rename', [], (stops) => stops),
 };
 
 /** Estimated walking minutes between two places (straight line x detour), or null without coordinates. */
@@ -725,4 +778,169 @@ export function orderedPlaces() {
     ...places.filter((p) => p.category !== 'Anchor').sort(SORTS[effectiveSort()] || SORTS.score),
     ...places.filter((p) => p.category === 'Anchor').sort(SORTS.name),
   ];
+}
+
+// ---------- ratings (offline mode) ----------
+
+/** Same rule as personScore_ on the server: weighted mean of answered questions -> 0-100, or null. */
+function scoreFor(answers, criteria) {
+  let sum = 0, weights = 0;
+  for (const c of criteria) {
+    const v = answers[c.key];
+    if (v === null || v === undefined || !(c.weight > 0)) continue;
+    sum += v * c.weight; weights += c.weight;
+  }
+  return weights ? Math.round(((sum / weights - 1) / 3) * 100) : null;
+}
+
+/** Show a rating that is still waiting to be sent, as if the server had it. */
+function applyLocalRating(payload) {
+  const p = placeById(payload.placeId);
+  if (!p) return null;
+  const score = scoreFor(payload.scores || {}, state.criteria[p.category] || []);
+  const mine = { email: me(), displayName: (state.trip?.members || []).find((m) => m.email.toLowerCase() === me())?.displayName || 'You',
+    score, wouldReturn: payload.wouldReturn || '', pintPrice: payload.pintPrice ?? null, notes: payload.notes || '', visitTimestamp: payload.visitTimestamp, pending: true };
+  p.personScores = [...(p.personScores || []).filter((x) => x.email.toLowerCase() !== me()), mine];
+  const scores = p.personScores.map((x) => x.score).filter((x) => x !== null);
+  p.blendedScore = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
+  p.split = scores.length >= 2 && Math.max(...scores) - Math.min(...scores) >= setting('SplitThreshold', 30);
+  p.status = 'Been';
+  return score;
+}
+
+/**
+ * Save my rating. Online: straight to the server (its score is shown). No signal:
+ * kept in the outbox (same ratingId, so a resend is stored once) and shown at once.
+ * Resolves { personScore, queued }.
+ */
+export async function submitRating(payload) {
+  const full = { ...payload, ratingId: uuid(), visitTimestamp: payload.visitTimestamp || new Date().toISOString() };
+  try {
+    const saved = await api('saveRating', full);
+    await reloadPlaces();
+    return { personScore: saved.personScore, queued: false };
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    outbox.add('rating', full, { label: 'rating' });
+    const score = applyLocalRating(full);
+    emit('places');
+    return { personScore: score, queued: true };
+  }
+}
+
+// ---------- the outbox (offline mode) ----------
+
+export const outbox = createOutbox({
+  send: (e) => {
+    if (e.kind === 'checkin') return api('addCheckIn', e.payload);
+    if (e.kind === 'desire') return api('setDesireToTry', e.payload);
+    if (e.kind === 'rating') return api('saveRating', e.payload);
+    if (e.kind === 'route') {
+      const op = opFromDesc(e.payload.op);
+      return op ? sendRouteEdit(e.payload.routeId, op, e.payload.newName || undefined) : Promise.resolve();
+    }
+    return Promise.resolve();
+  },
+  onSent: (e, result) => {
+    if (e.kind === 'route') {
+      const confirmed = confirmedRoutes.get(e.payload.routeId);
+      if (confirmed && !routeQueues.get(e.payload.routeId)?.pending) {
+        state.routes = state.routes.map((r) => (r.routeId === e.payload.routeId ? withQueuedEdits(cloneRoute(confirmed)) : r));
+        emit('routes');
+      }
+    }
+    if (e.kind === 'checkin' && result) {
+      state.checkIns = state.checkIns.map((c) => (c.checkInId === result.checkInId ? { ...result } : c));
+      emit('checkins');
+    }
+    if (e.kind === 'desire' && result && !outbox.find((x) => x.kind === 'desire' && x.payload.placeId === e.payload.placeId)) {
+      const p = placeById(e.payload.placeId);
+      if (p) { p.desireToTry = result.desireToTry; emit('places'); } // includes the mate's latest
+    }
+  },
+  onDropped: (e, err) => {
+    toast(`Could not save ${e.label || 'a change'}: ${err.message}`, 'error', 7000);
+    if (e.kind === 'checkin') { state.checkIns = state.checkIns.filter((c) => c.checkInId !== e.payload.checkInId); emit('checkins'); applyLocalStatus(); }
+    if (e.kind !== 'checkin') reloadPlaces().catch(() => {});
+  },
+  onChange: () => emit('outbox'),
+});
+
+let lastReported = 0;
+/** Send what is waiting; tell the user once something queued offline has gone. */
+export async function flushOutbox() {
+  const waiting = outbox.size;
+  if (!waiting) return;
+  const { sent, left } = await outbox.flush();
+  if (sent && !left && Date.now() - lastReported > 3000 && waiting > 0 && state.sync.failures > 0) {
+    lastReported = Date.now();
+    toast(`✓ Back online: sent ${sent} saved change${sent === 1 ? '' : 's'}`, 'ok');
+  }
+  if (sent) saveSnapshot();
+}
+
+window.addEventListener('online', () => { flushOutbox().catch(() => {}); });
+
+// ---------- saved copy of the trip (offline mode) ----------
+// Everything needed to open the app with no signal, saved on the phone after each
+// load or change. The app opens from it at once and then refreshes in the background.
+
+const SNAP_KEY = 'rt.snapshot';
+let snapTimer = null;
+
+export function saveSnapshot() {
+  clearTimeout(snapTimer);
+  snapTimer = setTimeout(() => {
+    if (!state.me || !state.trip) return;
+    const snap = {
+      savedAt: new Date().toISOString(), me: state.me, settings: state.settings, criteria: state.criteria,
+      trips: state.trips, trip: state.trip, places: state.places, checkIns: state.checkIns,
+      // The server-confirmed copy of each route, NOT the one on screen: edits waiting in the
+      // outbox are replayed on top when the app reopens, so saving them here would apply them twice.
+      routes: state.routes.map((r) => confirmedRoutes.get(r.routeId) || r),
+    };
+    try { localStorage.setItem(SNAP_KEY, JSON.stringify(snap)); } catch { /* storage full: next save may fit */ }
+  }, 800);
+}
+
+/** Load the saved copy into state if it belongs to this signed-in account. Returns its time, or null. */
+export function loadSnapshot(email) {
+  let snap = null;
+  try { snap = JSON.parse(localStorage.getItem(SNAP_KEY) || 'null'); } catch { snap = null; }
+  if (!snap || !snap.me || !snap.trip || (email && snap.me.email.toLowerCase() !== email.toLowerCase())) return null;
+  Object.assign(state, {
+    me: snap.me, settings: snap.settings, criteria: snap.criteria || {}, trips: snap.trips || [], trip: snap.trip,
+    places: snap.places || [], checkIns: snap.checkIns || [], routes: snap.routes || [],
+  });
+  state.routes.forEach((r) => confirmedRoutes.set(r.routeId, cloneRoute(r)));
+  state.routes = state.routes.map(withQueuedEdits);
+  reapplyPending();
+  applyLocalStatus(false);
+  if (!state.routes.some((r) => r.routeId === state.activeRouteId)) state.activeRouteId = state.routes[0]?.routeId || null;
+  // Not a real server version: the first successful refresh will see a change and reload everything.
+  state.version = 'saved-copy';
+  return snap.savedAt;
+}
+
+export function clearSnapshot() {
+  try { localStorage.removeItem(SNAP_KEY); } catch { /* ignore */ }
+}
+
+['places', 'checkins', 'routes', 'trip', 'tripinfo', 'settings', 'criteria'].forEach((e) => on(e, () => { if (state.me) saveSnapshot(); }));
+
+/**
+ * After opening from the saved copy: fetch everything fresh without resetting the
+ * screen. Throws if the server cannot be reached (the app stays on the saved copy).
+ */
+export async function refreshFromServer() {
+  state.me = { ...state.me, ...(await api('whoAmI')) };
+  await Promise.all([loadSettings(), loadCriteria(), loadTrips()]);
+  const still = state.trip && state.trips.some((t) => t.tripId === state.trip.tripId);
+  if (!still) { await selectTrip(); return; }
+  setTrip(await api('getTrip', { tripId: state.trip.tripId }));
+  await flushOutbox().catch(() => {});
+  await Promise.all([reloadPlaces(), loadCheckIns(), loadRoutes().catch(() => {})]);
+  state.version = null; // fresh now: the next refresh just notes the server's version
+  state.sync = { ok: true, lastAt: Date.now(), failures: 0 };
+  emit('sync');
 }

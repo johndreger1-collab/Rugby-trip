@@ -115,10 +115,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
           class: 'btn',
           onclick: () => {
             // By placeId, so it still applies cleanly if your mate changed the route meanwhile.
-            editRoute(route.routeId, (stops) => [
-              ...sug.ids.map((id) => stops.find((s) => s.placeId === id)).filter(Boolean),
-              ...stops.filter((s) => !sug.ids.includes(s.placeId)),
-            ]);
+            editRoute(route.routeId, routeOps.reorder(sug.ids));
             toast('Route reordered. Check the food stops still fall in sensible places.', 'ok', 6000);
           },
         }, 'Use this order'),
@@ -198,12 +195,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
     editRoute(route.routeId, routeOps.remove(placeId));
     toast(`${name} removed`, 'ok', 5000, {
       label: 'Undo',
-      onClick: () => editRoute(route.routeId, (stops) => {
-        if (stops.some((s) => s.placeId === placeId)) return stops;
-        const copy = [...stops];
-        copy.splice(Math.min(at, copy.length), 0, { placeId, visited: false, note: '', plannedArrival: '' });
-        return copy;
-      }),
+      onClick: () => editRoute(route.routeId, routeOps.insertAt(placeId, at)),
     });
   }
 
