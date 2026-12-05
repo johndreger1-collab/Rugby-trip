@@ -34,7 +34,7 @@
       if (window.__appStarted) return;
       var lines = ['The app\'s code did not start. File check:'];
       var files = ['js/config.js', 'js/api.js', 'js/auth.js', 'js/geo.js', 'js/links.js', 'js/map.js', 'js/ui.js', 'js/store.js',
-        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/checkin.js', 'js/place-card.js', 'js/matchday.js', 'js/colour-key.js', 'js/home.js', 'js/trip-edit.js', 'js/import.js', 'js/settings-screen.js', 'js/recap.js', 'js/pacing.js', 'js/outbox.js', 'js/map-screen.js', 'js/list-screen.js', 'js/route-screen.js', 'js/trip-screen.js', 'js/app.js'];
+        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/checkin.js', 'js/place-card.js', 'js/matchday.js', 'js/colour-key.js', 'js/home.js', 'js/trip-edit.js', 'js/import.js', 'js/settings-screen.js', 'js/recap.js', 'js/pacing.js', 'js/outbox.js', 'js/map-screen.js', 'js/list-screen.js', 'js/route-plan.js', 'js/route-planner.js', 'js/route-screen.js', 'js/trip-screen.js', 'js/app.js'];
       for (var i = 0; i < files.length; i++) {
         var f = files[i];
         try {
@@ -61,7 +61,7 @@
       <span id="trip-sub" class="appbar__sub"></span>
     </div>
     <span id="sync-status" class="sync-status" role="status" hidden>⚠ Offline</span>
-    <span class="ver" title="App version">v12</span>
+    <span class="ver" title="App version">v12.1</span>
     <button id="btn-home" class="home-btn" aria-label="Get me home" title="Get me home" hidden>🏠 Home</button>
     <button id="btn-refresh" class="icon-btn icon-btn--onbrand" aria-label="Refresh places" title="Refresh" hidden>↻</button>
   </header>

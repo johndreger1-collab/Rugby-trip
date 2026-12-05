@@ -1,5 +1,20 @@
 # Rugby Trip Companion
 
+## v12.1: plan a route for me
+
+Front end only: **no Apps Script changes, no redeploy.** GitHub Pages updates on its own (give it a minute, then reload; the top bar shows **v12.1**).
+
+On the **Route** tab, tap **✨ Plan a route for me** (or **✨ Plan for me** under an existing route). The app builds a crawl from your places and shows it with walking times and arrival times. Tap **Change start, finish, stops, walk…** to adjust:
+
+- **Start:** where you are, the lodging, or a place (which becomes stop 1).
+- **Finish:** a loop around here, or *on the way to* the ground, home, or a place. "On the way" picks stops that add only a few minutes to the walk and never double back.
+- **Stops** (3–8), **longest walk between stops** (~5–20 min), **kinds of place**, **keep food in the mix** (never 3 drink stops in a row), **favour places we haven't been**, **easy to get into** (on by default on match day).
+- **Leave at** and **time at each stop** give the timeline. Ending at the ground before kickoff, it cuts stops so you arrive at least 30 min before kickoff.
+
+It favours places you rated highly, then ones you're both keen on, then new ones. **🔀 Shuffle** gives a different plan. Then **Save as a new route**, **Replace the stops** in the current route (with Undo), or **Add to the end**. Replace and add work offline too; a new route needs signal.
+
+Times are estimates from straight-line distance, like the rest of the Route tab.
+
 ## v12: offline mode
 
 The site is already updated on GitHub. **Update Apps Script too:** it lets the server spot a change that was sent twice, and keep the time you actually tapped.

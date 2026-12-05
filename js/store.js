@@ -651,6 +651,10 @@ export const routeOps = {
     ...stops.filter((s) => !ids.includes(s.placeId)),
   ]),
   rename: () => described('rename', [], (stops) => stops),
+  /** Replace the stops with these, in this order (a planned route). Keeps ticks on stops that stay. */
+  setStops: (ids) => described('setStops', [ids], (stops) => ids.map((id) => stops.find((s) => s.placeId === id) || newStop(id))),
+  /** Add these to the end, skipping any already on the route. */
+  addMany: (ids) => described('addMany', [ids], (stops) => [...stops, ...ids.filter((id) => !stops.some((s) => s.placeId === id)).map(newStop)]),
 };
 
 /** Estimated walking minutes between two places (straight line x detour), or null without coordinates. */

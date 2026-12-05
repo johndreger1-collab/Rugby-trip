@@ -12,6 +12,7 @@ import {
 import { formatWalk, ESTIMATE_NOTE } from './geo.js';
 import { routeUrls, directionsUrl, openExternal } from './links.js';
 import { openPlaceCard } from './place-card.js';
+import { openRoutePlanner } from './route-planner.js';
 
 // Spike S4: Google Maps showed at most 9 waypoints, so longer routes are split into legs.
 const MAX_WAYPOINTS = 9;
@@ -249,7 +250,8 @@ export function initRouteScreen(root, { onShowOnMap }) {
       body.replaceChildren(el('section', { class: 'card stack-sm' },
         el('h2', {}, 'No route yet'),
         el('p', { class: 'muted' }, 'Plan your crawl: add stops, put them in order, and follow it on the night. Your mate sees the same route.'),
-        el('button', { class: 'btn', onclick: newRoute }, '＋ Create a route')));
+        el('button', { class: 'btn', onclick: () => openRoutePlanner({ onShowOnMap }) }, '✨ Plan a route for me'),
+        el('button', { class: 'btn btn--quiet', onclick: newRoute }, '＋ Create an empty route')));
       return;
     }
     const nextIndex = nextStopIndex(route);
@@ -264,6 +266,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
           : el('p', { class: 'muted' }, 'No stops yet. Add some below, or use "＋ Add to route" on any place card.'),
         el('div', { class: 'actions' },
           el('button', { class: 'btn', onclick: () => openAddStops(route) }, '＋ Add stops'),
+          el('button', { class: 'btn btn--quiet', onclick: () => openRoutePlanner({ onShowOnMap }) }, '✨ Plan for me'),
           route.stops.length ? el('button', { class: 'btn btn--quiet', onclick: () => openInMaps(route) }, 'Open in Google Maps') : null),
         route.stops.length > 1 ? el('label', { class: 'toggle' },
           el('input', { type: 'checkbox', checked: state.showRoute, onchange: (e) => setShowRoute(e.target.checked) }),

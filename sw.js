@@ -7,7 +7,7 @@
 //                          policy forbids bulk downloading.
 // Calls to Apps Script are POSTs and pass straight through (the app's outbox handles them).
 
-const VERSION = 'v12';
+const VERSION = 'v12.1';
 const APP_CACHE = 'rt-app-' + VERSION;
 const LIB_CACHE = 'rt-libs';
 const TILE_CACHE = 'rt-tiles';
@@ -16,7 +16,7 @@ const MAX_TILES = 800;
 const APP_FILES = [
   './', './index.html', './manifest.webmanifest', './css/styles.css', './css/app.css',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
-  './js/api.js', './js/app.js', './js/auth.js', './js/checkin.js', './js/colour-key.js', './js/config.js', './js/filters.js', './js/geo.js', './js/home.js', './js/import.js', './js/links.js', './js/list-screen.js', './js/map-screen.js', './js/map.js', './js/matchday.js', './js/outbox.js', './js/pacing.js', './js/place-card.js', './js/place-form.js', './js/rate-form.js', './js/recap.js', './js/route-screen.js', './js/settings-screen.js', './js/store.js', './js/trip-edit.js', './js/trip-screen.js', './js/ui.js', 
+  './js/api.js', './js/app.js', './js/auth.js', './js/checkin.js', './js/colour-key.js', './js/config.js', './js/filters.js', './js/geo.js', './js/home.js', './js/import.js', './js/links.js', './js/list-screen.js', './js/map-screen.js', './js/map.js', './js/matchday.js', './js/outbox.js', './js/pacing.js', './js/place-card.js', './js/place-form.js', './js/rate-form.js', './js/recap.js', './js/route-plan.js', './js/route-planner.js', './js/route-screen.js', './js/settings-screen.js', './js/store.js', './js/trip-edit.js', './js/trip-screen.js', './js/ui.js', 
 ];
 
 self.addEventListener('install', (event) => {
