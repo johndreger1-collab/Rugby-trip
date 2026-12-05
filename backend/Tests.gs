@@ -11,6 +11,7 @@ function testAll() {
   testPhase4();
   testPhase5();
   testPhase6();
+  testPhase7();
   testParseMapsUrl();
   testGeocode();
   testWalkingTime();
@@ -421,6 +422,61 @@ function testPhase6() {
     check_('removeMember: mate removed', left.length === 1 && !memberRole_(mate.email, tripId));
   } catch (e) {
     check_('testPhase6 crashed', false, e.message);
+  } finally {
+    if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
+  }
+}
+
+/** Phase 7 (v1.1): trip recap and exact walking times. */
+function testPhase7() {
+  var owner = { email: 'owner7@test.invalid', displayName: 'Owner' };
+  var mate = { email: 'mate7@test.invalid', displayName: 'Mate' };
+  var tripId = null;
+  try {
+    var trip = createTrip(owner, { city: 'Edinburgh' });
+    tripId = trip.tripId;
+    addMember(owner, { tripId: tripId, email: mate.email, displayName: 'Mate' });
+    var a = savePlace(owner, { tripId: tripId, name: 'Recap Pub A', category: 'Pub', lat: 55.9486, lng: -3.1957 });
+    var b = savePlace(owner, { tripId: tripId, name: 'Recap Pub B', category: 'Pub', lat: 55.9530, lng: -3.2040 });
+    var c = savePlace(owner, { tripId: tripId, name: 'Recap Cafe', category: 'Restaurant', lat: 55.9500, lng: -3.1900 });
+    var d = savePlace(owner, { tripId: tripId, name: 'Recap No Pin', category: 'Pub' });
+
+    saveRating(owner, { placeId: a.placeId, scores: { guinness_taste: 4, guinness_head: 4, value: 3 }, wouldReturn: 'Yes', pintPrice: 5.2 });
+    saveRating(mate, { placeId: a.placeId, scores: { guinness_taste: 4, value: 4 }, wouldReturn: 'Yes', pintPrice: 5.4 });
+    saveRating(owner, { placeId: b.placeId, scores: { guinness_taste: 2, value: 1 }, wouldReturn: 'No', pintPrice: 6.9 });
+    saveRating(mate, { placeId: b.placeId, scores: { guinness_taste: 4, value: 4 }, wouldReturn: 'Maybe' });
+    saveRating(owner, { placeId: c.placeId, scores: { food: 4 }, wouldReturn: 'Yes' });
+    addCheckIn(owner, { tripId: tripId, type: 'PINT', placeId: a.placeId });
+    addCheckIn(owner, { tripId: tripId, type: 'PINT', placeId: a.placeId });
+    var oops = addCheckIn(owner, { tripId: tripId, type: 'WHISKY' });
+    addCheckIn(owner, { tripId: tripId, type: 'UNDO', value: oops.checkInId });
+    addCheckIn(mate, { tripId: tripId, type: 'FOOD', placeId: c.placeId });
+
+    var r = getTripRecap(mate, { tripId: tripId });
+    check_('recap: top place is Recap Pub A or Recap Cafe (both 100)', r.top[0].score === 100 && /Recap (Pub A|Cafe)/.test(r.top[0].name));
+    check_('recap: Recap Pub B is lowest', r.worst && r.worst.name === 'Recap Pub B');
+    check_('recap: B is a split decision', r.splits.some(function (s) { return s.name === 'Recap Pub B'; }));
+    var g = r.awards.filter(function (x) { return x.id === 'guinness'; })[0];
+    check_('recap: best Guinness = Recap Pub A (4.0)', g && g.place === 'Recap Pub A' && g.average === 4);
+    check_('recap: best food = Recap Cafe', r.awards.some(function (x) { return x.id === 'food' && x.place === 'Recap Cafe'; }));
+    check_('recap: pints cheapest 5.2 at A, dearest 6.9 at B', r.pints && r.pints.cheapest.price === 5.2 && r.pints.dearest.place === 'Recap Pub B' && r.pints.count === 3);
+    check_('recap: everyone would go back to A and the cafe', r.goBack.indexOf('Recap Pub A') !== -1 && r.goBack.indexOf('Recap Cafe') !== -1 && r.goBack.indexOf('Recap Pub B') === -1);
+    var me = r.people.filter(function (p) { return p.name === 'Owner'; })[0];
+    check_('recap: owner 2 pints, undone whisky not counted', me && me.pints === 2 && me.whiskies === 0 && me.rated === 3);
+    check_('recap: counts', r.counts.places === 4 && r.counts.visited === 3 && r.counts.rated === 3);
+
+    // Exact walking times (real Google look-ups in the editor)
+    var t = getExactWalkingTime(owner, { tripId: tripId, from: { lat: 55.9486, lng: -3.1957 }, to: { lat: 55.9530, lng: -3.2040 } });
+    check_('exact walk: a time comes back', t && t.seconds > 0, t ? t.text : 'none');
+    var route = createRoute(owner, { tripId: tripId, name: 'Timed' });
+    route = saveRouteStops(owner, { routeId: route.routeId, expectedUpdatedAt: route.updatedAt, stops: [{ placeId: a.placeId }, { placeId: d.placeId }, { placeId: b.placeId }, { placeId: c.placeId }] });
+    var legs = getRouteWalkingTimes(owner, { routeId: route.routeId });
+    check_('route times: 3 legs, the two next to the pinless stop are empty', legs.legs.length === 3 && legs.legs[0] === null && legs.legs[1] === null && legs.legs[2] && legs.totalSeconds === legs.legs[2].seconds);
+    var fromMe = getRouteWalkingTimes(owner, { routeId: route.routeId, from: { lat: 55.951, lng: -3.199 } });
+    check_('route times from me: an extra first leg', fromMe.legs.length === 4 && fromMe.legs[0] && fromMe.legs[0].fromPlaceId === 'me');
+    expectError_('exact walk: needs both points', 'VALIDATION', function () { getExactWalkingTime(owner, { tripId: tripId, from: { lat: 55.9 }, to: { lat: 55.9, lng: -3.2 } }); });
+  } catch (e) {
+    check_('testPhase7 crashed', false, e.message);
   } finally {
     if (tripId) Logger.log('Cleaned up ' + deleteTripForTests_(tripId) + ' test rows.');
   }

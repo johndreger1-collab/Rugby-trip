@@ -2,7 +2,8 @@
 // an estimated walk to the lodging, Google Maps walking or public-transport
 // directions, and the nearest station / tram stop from the trip's landmarks.
 
-import { el, openSheet } from './ui.js';
+import { api } from './api.js';
+import { el, openSheet, withBusy } from './ui.js';
 import { state, hasCoords, distanceMeters, legMinutes, cityName } from './store.js';
 import { directionsUrl, openExternal } from './links.js';
 import { formatWalk, formatDistance, haversineMeters, ESTIMATE_NOTE } from './geo.js';
@@ -11,6 +12,7 @@ const TRANSIT_RE = /station|tram|stop|rail|halt|metro|subway|underground|interch
 
 export function openGetMeHome({ onSetLodging } = {}) {
   const t = state.trip;
+  const t0 = t;
   const me = state.myPos;
   const lodging = t && t.lodgingLat !== null && t.lodgingLat !== undefined ? { lat: t.lodgingLat, lng: t.lodgingLng, name: t.lodgingName || 'Your lodging' } : null;
   const from = me || lodging;
@@ -24,8 +26,23 @@ export function openGetMeHome({ onSetLodging } = {}) {
     const walk = me ? legMinutes(me, lodging) : null;
     parts.push(el('section', { class: 'home-card' },
       el('p', { class: 'home-card__name' }, `🏠 ${lodging.name}`),
-      el('p', { class: 'home-card__walk', title: ESTIMATE_NOTE },
-        walk !== null ? `${formatWalk(walk)} walk · ${formatDistance(haversineMeters(me, lodging))} (estimate)` : 'Turn on location to see how far it is.'),
+      (() => {
+        const line = el('p', { class: 'home-card__walk', title: ESTIMATE_NOTE },
+          walk !== null ? `${formatWalk(walk)} walk · ${formatDistance(haversineMeters(me, lodging))} (estimate)` : 'Turn on location to see how far it is.');
+        // v1.1: the exact walking time from Google, on request.
+        const exactBtn = me ? el('button', {
+          class: 'btn btn--small btn--quiet', type: 'button',
+          onclick: (e) => {
+            const btn = e.currentTarget; // gone from the event once the reply arrives
+            withBusy(btn, async () => {
+              const t = await api('getExactWalkingTime', { tripId: t0.tripId, from: me, to: lodging });
+              line.textContent = t ? `${Math.max(1, Math.round(t.seconds / 60))} min walk · ${(t.meters / 1000).toFixed(1)} km (Google)` : 'Google could not find a walking route; the estimate above still applies.';
+              btn.remove();
+            });
+          },
+        }, '⏱ Exact time from Google') : null;
+        return el('div', { class: 'stack-sm' }, line, exactBtn);
+      })(),
       el('div', { class: 'stack-sm' },
         el('button', { class: 'btn btn--wide btn--big', onclick: () => openExternal(directionsUrl(lodging, { mode: 'walking' })) }, '🚶 Walk me home'),
         el('button', { class: 'btn btn--wide btn--quiet', onclick: () => openExternal(directionsUrl(lodging, { mode: 'transit' })) }, '🚆 Public transport'))));

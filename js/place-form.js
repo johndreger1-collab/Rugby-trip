@@ -9,7 +9,7 @@
 import { api } from './api.js';
 import { el, toast, withBusy, openSheet, chipGroup, field } from './ui.js';
 import { state, setting, upsertPlace, CATEGORY_LABELS, ALL_CATEGORIES, hasCoords, cityName, placeById } from './store.js';
-import { placeUrl, openExternal } from './links.js';
+import { placeUrl, openExternal, nearbySearchUrl } from './links.js';
 import { createPickerMap } from './map.js';
 
 const tagLabel = (t) => t.replace(/_/g, ' ');
@@ -82,10 +82,27 @@ export function openAddPlace({ mainMap, onDropPinStart }) {
     content: [
       el('section', { class: 'add-method' }, el('h3', {}, '1. Search by name or address'), searchForm),
       el('section', { class: 'add-method' }, el('h3', {}, '2. Tap the map'), el('p', { class: 'muted' }, 'Close this and tap where the place is.'), dropBtn),
-      el('section', { class: 'add-method' }, el('h3', {}, '3. Paste a Google Maps link'), linkForm),
+      el('section', { class: 'add-method' }, el('h3', {}, '3. Paste a Google Maps link'), findNearby(mainMap), linkForm),
     ],
   });
   setTimeout(() => searchInput.focus(), 250);
+}
+
+// v1.1 "Search nearby in Google Maps": open Google's own search around you (or the
+// map's centre), find somewhere good, then Share -> Copy link and paste it below.
+const NEARBY_SEARCHES = [
+  ['pubs', '🍺 Pubs'], ['whisky bar', '🥃 Whisky bars'], ['cocktail bar', '🍸 Cocktail bars'], ['restaurants', '🍽 Restaurants'],
+  ['fish and chips', '🐟 Fish & chips'], ['takeaway food', '🥡 Takeaway'], ['cafe', '☕ Cafés'], ['sports bar', '📺 Sports bars'],
+];
+
+function findNearby(mainMap) {
+  const where = () => state.myPos || mainMap?.center() || null;
+  return el('div', { class: 'stack-sm find-nearby' },
+    el('p', { class: 'muted small' }, `Not sure what's around? Search Google Maps near ${state.myPos ? 'you' : 'the middle of the map'}, open a place you like, tap Share → Copy link, then paste it below.`),
+    el('div', { class: 'chips chips--wrap' }, NEARBY_SEARCHES.map(([term, label]) => el('button', {
+      type: 'button', class: 'chip-btn',
+      onclick: () => { const p = where(); if (p) openExternal(nearbySearchUrl(term, p)); else toast('Finding your location…', 'info'); },
+    }, label))));
 }
 
 /** Cancel drop-a-pin mode (the banner's Cancel button). */

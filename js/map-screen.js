@@ -6,6 +6,8 @@ import { state, on, filteredPlaces, thresholds, hasCoords, startLocationWatch, d
 import { openCheckIn } from './checkin.js';
 import { matchBanner } from './matchday.js';
 import { openColourKey } from './colour-key.js';
+import { pacingBanner } from './pacing.js';
+import { openGetMeHome } from './home.js';
 import { createMap } from './map.js';
 import { openPlaceCard } from './place-card.js';
 import { openAddPlace, cancelDropPin } from './place-form.js';
@@ -23,7 +25,8 @@ export function initMapScreen(root) {
   const empty = el('div', { class: 'map-empty', hidden: true });
 
   const keyBtn = el('button', { class: 'map-key-btn', onclick: openColourKey, 'aria-label': 'Colour key' }, '🎨 Key');
-  root.append(el('div', { class: 'map-filters' }, filterBar(), matchBanner()), mapEl, banner, empty, keyBtn, el('div', { class: 'fabs' }, locateBtn, addBtn, checkInBtn));
+  const pacing = pacingBanner({ onOpen: (p) => showCard(p.placeId), onHome: () => openGetMeHome() });
+  root.append(el('div', { class: 'map-filters' }, filterBar(), matchBanner(), pacing), mapEl, banner, empty, keyBtn, el('div', { class: 'fabs' }, locateBtn, addBtn, checkInBtn));
 
   let selectedId = null;
   let fitted = false;

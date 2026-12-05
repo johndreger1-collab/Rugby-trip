@@ -143,6 +143,70 @@ function getWalkingTime_(from, to) {
   return out;
 }
 
+/**
+ * Exact walking time between two { lat, lng } points (Maps.newDirectionFinder, free
+ * with a daily quota). Cached 6 hours by rounded coordinates (about 1 m), so the
+ * same leg asked for by both phones is looked up once. Returns { seconds, meters, text }.
+ */
+function walkBetween_(a, b) {
+  var r = function (n) { return Math.round(Number(n) * 1e5) / 1e5; };
+  var key = 'walkll:' + [r(a.lat), r(a.lng), r(b.lat), r(b.lng)].join(',');
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  var res = Maps.newDirectionFinder()
+    .setOrigin(r(a.lat), r(a.lng))
+    .setDestination(r(b.lat), r(b.lng))
+    .setMode(Maps.DirectionFinder.Mode.WALKING)
+    .getDirections();
+  if (res.status !== 'OK' || !res.routes || !res.routes.length) {
+    if (/OVER_QUERY_LIMIT|OVER_DAILY_LIMIT/.test(res.status)) throw appError_('QUOTA', 'Google\'s daily walking-time limit was reached. Estimates (~) still work.');
+    return null;
+  }
+  var leg = res.routes[0].legs[0];
+  var out = { seconds: leg.duration.value, meters: leg.distance.value, text: leg.duration.text };
+  cache.put(key, JSON.stringify(out), GEOCODE_CACHE_SECONDS);
+  return out;
+}
+
+function point_(p, field) {
+  var c = latLng_(p && p.lat, p && p.lng, field);
+  if (c.lat === null) throw appError_('VALIDATION', field + ' needs a location.');
+  return c;
+}
+
+/**
+ * Action (v1.1): exact walking time between two points, e.g. "from me to the lodging".
+ * Payload { tripId, from: { lat, lng }, to: { lat, lng } }. Returns { seconds, meters, text } or null.
+ */
+function getExactWalkingTime(caller, payload) {
+  requireMember_(caller, payload.tripId);
+  return walkBetween_(point_(payload.from, 'Start'), point_(payload.to, 'Destination'));
+}
+
+/**
+ * Action (v1.1): exact walking times for each leg of a route (stops with a pin).
+ * Payload { routeId, from?: { lat, lng } } (from = your location, added as a first leg).
+ * Returns { legs: [{ fromPlaceId, toPlaceId, seconds, meters, text } | null ...], totalSeconds }.
+ * Legs whose stops lack a pin, or which Google cannot route, come back as null.
+ */
+function getRouteWalkingTimes(caller, payload) {
+  var route = routeOut_(requireRoute_(caller, payload.routeId));
+  var places = {};
+  table_('Places').rows.forEach(function (p) { if (p.TripID === route.tripId) places[p.PlaceID] = p; });
+  var pts = route.stops.map(function (s) { var p = places[s.placeId]; return { id: s.placeId, lat: p ? p.Lat : null, lng: p ? p.Lng : null }; });
+  if (payload.from) { var f = point_(payload.from, 'Start'); pts.unshift({ id: 'me', lat: f.lat, lng: f.lng }); }
+  if (pts.length - 1 > 30) throw appError_('VALIDATION', 'Too many stops to time at once.');
+  var legs = [], total = 0;
+  for (var i = 1; i < pts.length; i++) {
+    var a = pts[i - 1], b = pts[i];
+    var t = a.lat === null || b.lat === null ? null : walkBetween_(a, b);
+    legs.push(t ? { fromPlaceId: a.id, toPlaceId: b.id, seconds: t.seconds, meters: t.meters, text: t.text } : null);
+    if (t) total += t.seconds;
+  }
+  return { legs: legs, totalSeconds: total };
+}
+
 // Only Google Maps hosts may be fetched, so the API cannot be used to fetch arbitrary URLs.
 var MAPS_HOST_RE = /^https:\/\/(maps\.app\.goo\.gl|goo\.gl|(www\.|maps\.)?google\.[a-z.]{2,6})\//i;
 

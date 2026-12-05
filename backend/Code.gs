@@ -56,6 +56,9 @@ function getActions_() {
     getSeedCities: getSeedCities,
     importSeed: importSeed,
     importCsv: importCsv,
+    getTripRecap: getTripRecap,
+    getExactWalkingTime: getExactWalkingTime,
+    getRouteWalkingTimes: getRouteWalkingTimes,
     getSettings: getSettings,
     saveSettings: saveSettings,
     // Geo.gs

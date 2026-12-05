@@ -3,6 +3,8 @@
 import { el, field } from './ui.js';
 import { state, on, walkLabel, hasCoords, CATEGORY_LABELS, matchDay, orderedPlaces, effectiveSort } from './store.js';
 import { matchBanner } from './matchday.js';
+import { pacingBanner } from './pacing.js';
+import { openGetMeHome } from './home.js';
 import { openPlaceCard, scoreBadge, statusChip } from './place-card.js';
 import { filterBar } from './filters.js';
 import { ESTIMATE_NOTE } from './geo.js';
@@ -19,7 +21,9 @@ export function initListScreen(root, { onShowOnMap } = {}) {
   const landmarks = el('div', {});
 
   root.append(
-    el('div', { class: 'list-head' }, filterBar(), matchBanner(), el('div', { class: 'list-tools' }, field('Sort', sort), summary)),
+    el('div', { class: 'list-head' }, filterBar(), matchBanner(),
+      pacingBanner({ onOpen: (p) => openPlaceCard(p, { sequence: orderedPlaces().map((x) => x.placeId) }), onHome: () => openGetMeHome() }),
+      el('div', { class: 'list-tools' }, field('Sort', sort), summary)),
     list, landmarks);
 
   function row(p) {

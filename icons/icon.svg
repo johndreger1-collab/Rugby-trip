@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0f3d2e"/>
+  <!-- rugby ball, tilted, kept inside the central 80% so it survives maskable cropping -->
+  <g transform="translate(256 256) rotate(-40)">
+    <ellipse cx="0" cy="0" rx="168" ry="104" fill="#c8102e" stroke="#ffffff" stroke-width="14"/>
+    <path d="M -168 0 Q 0 -60 168 0" fill="none" stroke="#ffffff" stroke-width="8" opacity=".55"/>
+    <line x1="-62" y1="0" x2="62" y2="0" stroke="#ffffff" stroke-width="12" stroke-linecap="round"/>
+    <g stroke="#ffffff" stroke-width="10" stroke-linecap="round">
+      <line x1="-42" y1="-20" x2="-42" y2="20"/><line x1="-14" y1="-20" x2="-14" y2="20"/>
+      <line x1="14" y1="-20" x2="14" y2="20"/><line x1="42" y1="-20" x2="42" y2="20"/>
+    </g>
+  </g>
+  <!-- small location pin, bottom right -->
+  <g transform="translate(362 352)">
+    <path d="M0 -58 C 32 -58 52 -34 52 -8 C 52 26 0 70 0 70 C 0 70 -52 26 -52 -8 C -52 -34 -32 -58 0 -58 Z" fill="#f6b300" stroke="#0f3d2e" stroke-width="8"/>
+    <circle cx="0" cy="-8" r="18" fill="#0f3d2e"/>
+  </g>
+</svg>

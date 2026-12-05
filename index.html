@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f3d2e">
   <title>Rugby Trip</title>
+  <!-- v1.1: "Add to Home Screen" opens it like an app, with its own icon. -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Rugby Trip">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
   <!-- Leaflet 1.9.4 from unpkg, pinned with integrity hashes (verified against the npm package). -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -26,7 +34,7 @@
       if (window.__appStarted) return;
       var lines = ['The app\'s code did not start. File check:'];
       var files = ['js/config.js', 'js/api.js', 'js/auth.js', 'js/geo.js', 'js/links.js', 'js/map.js', 'js/ui.js', 'js/store.js',
-        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/checkin.js', 'js/place-card.js', 'js/matchday.js', 'js/colour-key.js', 'js/home.js', 'js/trip-edit.js', 'js/import.js', 'js/settings-screen.js', 'js/map-screen.js', 'js/list-screen.js', 'js/route-screen.js', 'js/trip-screen.js', 'js/app.js'];
+        'js/filters.js', 'js/place-form.js', 'js/rate-form.js', 'js/checkin.js', 'js/place-card.js', 'js/matchday.js', 'js/colour-key.js', 'js/home.js', 'js/trip-edit.js', 'js/import.js', 'js/settings-screen.js', 'js/recap.js', 'js/pacing.js', 'js/map-screen.js', 'js/list-screen.js', 'js/route-screen.js', 'js/trip-screen.js', 'js/app.js'];
       for (var i = 0; i < files.length; i++) {
         var f = files[i];
         try {
@@ -53,7 +61,7 @@
       <span id="trip-sub" class="appbar__sub"></span>
     </div>
     <span id="sync-status" class="sync-status" role="status" hidden>⚠ Offline, retrying</span>
-    <span class="ver" title="App version">v10.1</span>
+    <span class="ver" title="App version">v11</span>
     <button id="btn-home" class="home-btn" aria-label="Get me home" title="Get me home" hidden>🏠 Home</button>
     <button id="btn-refresh" class="icon-btn icon-btn--onbrand" aria-label="Refresh places" title="Refresh" hidden>↻</button>
   </header>

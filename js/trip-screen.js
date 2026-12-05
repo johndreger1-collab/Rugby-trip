@@ -14,6 +14,7 @@ import { openTripEditor } from './trip-edit.js';
 import { openMovePin } from './place-form.js';
 import { importCard } from './import.js';
 import { openSettings } from './settings-screen.js';
+import { openRecap } from './recap.js';
 
 export function initTripScreen(root, { onSignOut }) {
   const body = el('div', { class: 'stack' });
@@ -127,6 +128,14 @@ export function initTripScreen(root, { onSignOut }) {
         el('span', {}, 'Preview match-day mode (to try it before the day)')));
   }
 
+  // ---------- v1.1: recap and history ----------
+  function recapCard() {
+    if (!state.trip) return null;
+    return el('section', { class: 'card stack-sm' }, el('h2', {}, '📜 Recap & history'),
+      el('p', { class: 'muted small' }, `Best of ${state.trips.length > 1 ? 'any of your trips' : 'this trip'}: top places, awards (best Guinness, food, value…), pint prices, split decisions and the drinks tally. Share it with the group.`),
+      el('button', { class: 'btn btn--quiet', onclick: openRecap }, 'Open the recap'));
+  }
+
   // ---------- settings, switch, new trip, account ----------
   function settingsCard() {
     return el('section', { class: 'card stack-sm' }, el('h2', {}, 'Settings'),
@@ -186,7 +195,7 @@ export function initTripScreen(root, { onSignOut }) {
     body.replaceChildren(...[
       details,
       panel ? el('section', { class: 'card' }, el('h2', {}, 'Drinks, food and mood'), panel.node) : null,
-      pins, imports, members, display, settingsCard(), switchCard(), newTripCard(), accountCard(),
+      pins, recapCard(), imports, members, display, settingsCard(), switchCard(), newTripCard(), accountCard(),
     ].filter(Boolean));
   }
 

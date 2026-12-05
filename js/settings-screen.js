@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { el, toast, withBusy, openSheet, field, chipGroup } from './ui.js';
 import { state, emit, loadCriteria, CATEGORY_LABELS, FILTER_CATEGORIES } from './store.js';
 
-// Section 5.3 keys shown here, grouped. Pacing keys are left out until v1.1 uses them.
+// Section 5.3 keys shown here, grouped.
 const GROUPS = [
   ['Score colours', [
     ['ScoreRed', 'Lowest band ends at (red / orange)', 'number'], ['ScoreAmber', 'Second band ends at', 'number'],
@@ -19,6 +19,10 @@ const GROUPS = [
   ['Other', [
     ['RefreshSeconds', 'Live refresh every (seconds, min 10)', 'number'], ['Currency', 'Currency (3 letters)', 'text'],
     ['SessionDays', 'Stay signed in for (days)', 'number']]],
+  ['Pacing nudges (v1.1)', [
+    ['PacingEnabled', 'Show pacing nudges (food stop, winding down)', 'bool'],
+    ['PacingFoodNudgeDrinks', 'Suggest food after this many drinks without eating', 'number'],
+    ['PacingWindDownHour', 'Winding-down suggestions from (hour, 0-23)', 'number']]],
   ['Tag choices (comma-separated)', [
     ['LocalTagOptions', 'Local tags', 'list'], ['MatchDayTagOptions', 'Match-day tags', 'list']]],
 ];
@@ -30,6 +34,11 @@ export function openSettings() {
   const groups = GROUPS.map(([title, keys]) => el('fieldset', { class: 'settings-group' }, el('legend', {}, title),
     keys.map(([key, label, type, step]) => {
       const v = s[key];
+      if (type === 'bool') {
+        const box = el('input', { type: 'checkbox', checked: !!v, disabled: !owner });
+        inputs[key] = { input: box, type };
+        return el('label', { class: 'toggle' }, box, el('span', {}, label));
+      }
       const input = el('input', {
         type: type === 'number' ? 'number' : 'text', inputmode: type === 'number' ? 'decimal' : null, step: step || (type === 'number' ? '1' : null),
         value: Array.isArray(v) ? v.join(', ') : (v ?? ''), disabled: !owner,
@@ -49,8 +58,9 @@ export function openSettings() {
   async function save() {
     const changes = {};
     for (const [key, { input, type }] of Object.entries(inputs)) {
-      const raw = input.value.trim();
       const old = s[key];
+      if (type === 'bool') { if (input.checked !== !!old) changes[key] = input.checked; continue; }
+      const raw = input.value.trim();
       if (type === 'number') { if (raw !== '' && Number(raw) !== old) changes[key] = Number(raw); }
       else if (type === 'list') { const list = raw.split(',').map((x) => x.trim().toLowerCase().replace(/\s+/g, '_')).filter(Boolean); if (list.join() !== (old || []).join()) changes[key] = list; }
       else if (raw !== old) changes[key] = raw;

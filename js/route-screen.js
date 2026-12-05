@@ -3,6 +3,7 @@
 // rhythm warning (3+ drink stops in a row, no food), mark visited with the next
 // stop highlighted, and a hand-off to Google Maps split into legs of 9 waypoints.
 
+import { api } from './api.js';
 import { el, toast, withBusy, openSheet, field } from './ui.js';
 import {
   state, on, placeById, hasCoords, walkLabel, CATEGORY_LABELS, activeRoute, setActiveRoute, setShowRoute,
@@ -50,6 +51,80 @@ export function initRouteScreen(root, { onShowOnMap }) {
     await withBusy(null, async () => { await deleteRoute(route.routeId); toast('Route deleted', 'ok'); });
   }
 
+  // ---------- v1.1: exact walking times (Google) ----------
+  // Fetched on request for the route as it is; any change to the stops drops them.
+  const exact = new Map(); // routeId -> { sig, legs: [ { seconds } | null ] }
+  const sigOf = (route) => route.stops.map((s) => s.placeId).join('|');
+  const exactFor = (route) => { const e = exact.get(route.routeId); return e && e.sig === sigOf(route) ? e : null; };
+
+  async function fetchExact(route, btn) {
+    await withBusy(btn, async () => {
+      const res = await api('getRouteWalkingTimes', { routeId: route.routeId });
+      exact.set(route.routeId, { sig: sigOf(route), legs: res.legs });
+      render();
+      toast('Walking times from Google', 'ok');
+    });
+  }
+
+  // ---------- v1.1: suggest a shorter order ----------
+  // Keeps visited stops and the next stop where they are, then finds a shorter
+  // walk through the rest (nearest neighbour, then 2-opt). Estimates only.
+  const dismissed = new Set(); // route signatures the user said "not now" to
+
+  function suggestOrder(route) {
+    const visited = route.stops.filter((s) => s.visited);
+    const rest = route.stops.filter((s) => !s.visited);
+    const withPin = rest.filter((s) => hasCoords(placeById(s.placeId) || {}));
+    const noPin = rest.filter((s) => !withPin.includes(s));
+    if (withPin.length < 3) return null;
+    const P = (s) => placeById(s.placeId);
+    const cost = (order) => order.slice(1).reduce((t, s, i) => t + legMinutes(P(order[i]), P(s)), 0);
+    // Nearest neighbour from the fixed first stop.
+    const order = [withPin[0]];
+    const left = withPin.slice(1);
+    while (left.length) {
+      const last = P(order[order.length - 1]);
+      let bi = 0;
+      left.forEach((s, i) => { if (legMinutes(last, P(s)) < legMinutes(last, P(left[bi]))) bi = i; });
+      order.push(left.splice(bi, 1)[0]);
+    }
+    // 2-opt: reverse any stretch that makes the walk shorter (first stop stays first).
+    for (let improved = true, rounds = 0; improved && rounds < 50; rounds++) {
+      improved = false;
+      for (let i = 1; i < order.length - 1; i++) {
+        for (let j = i + 1; j < order.length; j++) {
+          const trial = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
+          if (cost(trial) < cost(order) - 0.01) { order.splice(0, order.length, ...trial); improved = true; }
+        }
+      }
+    }
+    const saves = cost(withPin) - cost(order);
+    if (saves < 2) return null; // not worth reshuffling for under ~2 minutes
+    return { ids: [...visited, ...order, ...noPin].map((s) => s.placeId), saves, names: order.map((s) => P(s).name) };
+  }
+
+  function suggestionCard(route) {
+    if (dismissed.has(sigOf(route))) return null;
+    const sug = suggestOrder(route);
+    if (!sug) return null;
+    return el('section', { class: 'card suggest' },
+      el('p', { class: 'suggest__title' }, `💡 A shorter order saves ${formatWalk(sug.saves)} walking (estimate)`),
+      el('p', { class: 'muted small' }, sug.names.join(' → ')),
+      el('div', { class: 'actions' },
+        el('button', {
+          class: 'btn',
+          onclick: () => {
+            // By placeId, so it still applies cleanly if your mate changed the route meanwhile.
+            editRoute(route.routeId, (stops) => [
+              ...sug.ids.map((id) => stops.find((s) => s.placeId === id)).filter(Boolean),
+              ...stops.filter((s) => !sug.ids.includes(s.placeId)),
+            ]);
+            toast('Route reordered. Check the food stops still fall in sensible places.', 'ok', 6000);
+          },
+        }, 'Use this order'),
+        el('button', { class: 'btn btn--quiet', onclick: () => { dismissed.add(sigOf(route)); render(); } }, 'Keep mine')));
+  }
+
   // ---------- next stop ----------
   function nextCard(route) {
     const i = nextStopIndex(route);
@@ -75,17 +150,29 @@ export function initRouteScreen(root, { onShowOnMap }) {
     const total = known.reduce((a, b) => a + b, 0);
     const missing = legs.length - known.length;
     const warnings = rhythmWarnings(route.stops);
+    const ex = exactFor(route);
+    const exactTotal = ex ? Math.round(ex.legs.reduce((t, l) => t + (l ? l.seconds : 0), 0) / 60) : null;
+    const timeBtn = route.stops.length > 1 && !ex
+      ? el('button', { class: 'btn btn--small btn--quiet', onclick: (e) => fetchExact(route, e.currentTarget) }, '⏱ Exact times from Google') : null;
     return [
-      el('p', { class: 'route-summary', title: ESTIMATE_NOTE },
+      el('p', { class: 'route-summary', title: ex ? 'Walking times from Google Maps' : ESTIMATE_NOTE },
         `${route.stops.length} stop${route.stops.length === 1 ? '' : 's'}`,
-        route.stops.length > 1 ? ` · ${formatWalk(total)} walking in total (estimate)` : '',
+        route.stops.length > 1 ? (ex ? ` · ${exactTotal} min walking in total (Google)` : ` · ${formatWalk(total)} walking in total (estimate)`) : '',
         missing ? ` · ${missing} leg${missing === 1 ? '' : 's'} unknown (a stop has no pin)` : ''),
+      timeBtn,
       ...warnings.map((w) => el('p', { class: 'warn-line', role: 'note' },
         `🍺 Stops ${w.from}–${w.to}: ${w.count} drink stops in a row, no food. Add a food stop?`)),
     ];
   }
 
   // ---------- stops ----------
+  /** "↓ ~6 min walk" (estimate) or "↓ 7 min walk (Google)" when exact times were fetched. */
+  function legLine(route, i, estimate) {
+    const ex = exactFor(route)?.legs[i - 1];
+    if (ex) return el('p', { class: 'stop__leg stop__leg--exact', title: 'From Google Maps' }, `↓ ${Math.max(1, Math.round(ex.seconds / 60))} min walk (Google)`);
+    return el('p', { class: 'stop__leg', title: ESTIMATE_NOTE }, estimate === null ? '↓ walk time unknown' : `↓ ${formatWalk(estimate)} walk`);
+  }
+
   function stopRow(route, s, i, nextIndex) {
     const p = placeById(s.placeId);
     const prev = i > 0 ? placeById(route.stops[i - 1].placeId) : null;
@@ -93,7 +180,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
     const isNext = i === nextIndex;
     const name = p ? p.name : '(place removed)';
     return el('li', { class: `stop${s.visited ? ' stop--visited' : ''}${isNext ? ' stop--next' : ''}` },
-      i > 0 ? el('p', { class: 'stop__leg', title: ESTIMATE_NOTE }, leg === null ? '↓ walk time unknown' : `↓ ${formatWalk(leg)} walk`) : null,
+      i > 0 ? legLine(route, i, leg) : null,
       el('div', { class: 'stop__row' },
         el('span', { class: 'stop__num', 'aria-label': s.visited ? `Stop ${i + 1}, visited` : `Stop ${i + 1}` }, s.visited ? '✓' : String(i + 1)),
         el('button', { class: 'stop__main', onclick: () => p && openPlaceCard(p, { sequence: route.stops.map((x) => x.placeId) }) },
@@ -177,6 +264,7 @@ export function initRouteScreen(root, { onShowOnMap }) {
     body.replaceChildren(...[
       pickerCard(route),
       nextCard(route),
+      suggestionCard(route),
       el('section', { class: 'card stack-sm' },
         ...summary(route),
         route.stops.length

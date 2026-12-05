@@ -1,5 +1,30 @@
 # Rugby Trip Companion
 
+## Phase 7 (v1.1) update
+
+The site is already updated on GitHub. You only update Apps Script.
+
+**A. Apps Script.** Allow about 5 minutes.
+
+1. Replace the contents of **`Data`**, **`Code`**, **`Geo`** and **`Tests`** with the versions in `backend/` (open each file on GitHub → **Raw** → copy all). `Auth` and `Spike` are unchanged.
+2. Save. Run **testAll**: about 160 lines, all `PASS`. Exact walking times use Google's free directions look-ups (a few per test run).
+3. **Deploy → Manage deployments → pencil → Version: New version → Deploy.**
+
+**B. Check it** (incognito the first time). The top bar should show **v11**.
+
+| Feature | Where / what to expect |
+|---|---|
+| **Search nearby in Google Maps** | ＋ Add place → under "3. Paste a Google Maps link": **🍺 Pubs / 🥃 Whisky bars / 🍽 Restaurants / …** opens Google Maps' search around you. Open a place → Share → Copy link → paste it in the same box |
+| **Pacing nudges** (off until switched on) | Trip → ⚙ Settings → **Pacing nudges** → tick "Show pacing nudges", then Save (app owners). Then, on the Map and List: **"Food stop?"** after your set number of drinks since you last ate (or mood *Feeling it*), with the nearest food. Mood **Time to eat** switches the map to food places. **Winding down** (or after the wind-down hour) suggests a whisky bar close by and **🏠 Get me home**. **Not now** hides a nudge for 45 minutes. They're suggestions only and never hide anything |
+| **Exact walking times** | Route tab → **⏱ Exact times from Google** shows each leg as "↓ 7 min walk (Google)", with a total. 🏠 Home → **⏱ Exact time from Google**. Any change to the route puts the "~" estimates back until you ask again |
+| **Shorter route suggestion** | Route tab: when the order zig-zags, a dashed card says "💡 A shorter order saves ~N min" and lists the new order. Your visited and next stops stay put. **Use this order** or **Keep mine**. Check the food stops still land sensibly afterwards |
+| **Trip recap & history** | Trip → **📜 Recap & history** → pick any of your trips: top places, awards (best Guinness, whisky, food, atmosphere, value, music, rugby-friendly), pint prices, "everyone would go back", split decisions, "not again", and each person's tally. **📤 Share / 📋 Copy** for the group chat |
+| **Add to Home Screen** | iPhone (Safari): Share → **Add to Home Screen**. Android (Chrome): ⋮ → **Add to Home screen** / **Install app**. It opens full-screen with the rugby-ball icon |
+
+**Home-screen app and sign-in:** the home-screen app keeps its own storage, separate from the browser, so you sign in once more there. If Google sign-in doesn't complete from the home-screen icon on your phone, tell me; I can make the icon open in the normal browser instead.
+
+---
+
 ## v10.1: browse places without closing the card
 
 Site only, so there's no Apps Script change. The top bar shows **v10.1**.
@@ -320,6 +345,9 @@ Then tap **Copy results** on each phone and paste both reports into the build ch
 | `js/import.js` | Seed list and CSV import |
 | `js/settings-screen.js` | Settings and the rating-question editor |
 | `js/colour-key.js` | Colour key and the colour-blind palette switch |
+| `js/pacing.js` | v1.1 pacing nudges (food stop, time to eat, winding down) |
+| `js/recap.js` | v1.1 trip recap ("best of") and history |
+| `manifest.webmanifest`, `icons/` | Add to Home Screen: app name, colours and icons |
 | `css/styles.css` | Mobile-first styles and pin colours |
 | `js/config.js` | Public settings: `/exec` URL and Client ID |
 | `js/api.js` | The only code that calls the back end |

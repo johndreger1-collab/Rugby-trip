@@ -1418,6 +1418,111 @@ function importCsv(caller, payload) {
   return { added: res.records.length, skipped: skipped.concat(res.skipped), unmatched: res.unmatched, geocoded: res.geocoded, note: res.quotaNote || '' };
 }
 
+// ---------------------------------------------------------------- v1.1: trip recap ("best of")
+
+// Criterion groups for "best of" awards. A place's group score is the average of
+// every member's latest answers to those questions (1-4).
+var RECAP_AWARDS = [
+  { id: 'guinness', title: 'Best Guinness', keys: ['guinness_temp', 'guinness_head', 'guinness_taste'] },
+  { id: 'whisky', title: 'Best whisky selection', keys: ['whiskey_selection', 'knowledge'] },
+  { id: 'food', title: 'Best food', keys: ['food'] },
+  { id: 'ambiance', title: 'Best atmosphere', keys: ['ambiance'] },
+  { id: 'value', title: 'Best value', keys: ['value'] },
+  { id: 'music', title: 'Best music', keys: ['music'] },
+  { id: 'rugby', title: 'Most rugby-friendly', keys: ['rugby_friendliness'] }
+];
+
+/**
+ * Action (v1.1): a trip's "best of" recap, worked out from places, ratings and
+ * check-ins (nothing is stored). Payload { tripId }.
+ */
+function getTripRecap(caller, payload) {
+  var tripId = str_(payload.tripId, 60, true, 'tripId');
+  requireMember_(caller, tripId);
+  var trip = table_('Trips').rows.filter(function (t) { return t.TripID === tripId; })[0];
+  var names = {};
+  tripMembers_(tripId).forEach(function (m) { names[m.Email.toLowerCase()] = m.DisplayName; });
+  var places = getPlaces(caller, { tripId: tripId });
+  var byId = {};
+  places.forEach(function (p) { byId[p.placeId] = p; });
+
+  // Latest rating row per person per place (same rule as getPlaces).
+  var latest = {};
+  table_('Ratings').rows.forEach(function (r) {
+    if (r.TripID !== tripId || !byId[r.PlaceID]) return;
+    var k = r.PlaceID + '|' + r.UserEmail.toLowerCase();
+    var prev = latest[k];
+    if (!prev || String(r.VisitTimestamp) + '|' + r.CreatedAt > String(prev.VisitTimestamp) + '|' + prev.CreatedAt) latest[k] = r;
+  });
+  var rows = Object.keys(latest).map(function (k) { return latest[k]; });
+
+  var rated = places.filter(function (p) { return p.blendedScore !== null; });
+  var top = rated.slice().sort(function (a, b) { return b.blendedScore - a.blendedScore || a.name.localeCompare(b.name); });
+  var brief = function (p) { return { placeId: p.placeId, name: p.name, category: p.category, score: p.blendedScore }; };
+
+  var awards = RECAP_AWARDS.map(function (aw) {
+    var sums = {};
+    rows.forEach(function (r) {
+      var s = r.ScoresJSON || {};
+      aw.keys.forEach(function (key) {
+        if (s[key] === null || s[key] === undefined) return;
+        var e = sums[r.PlaceID] = sums[r.PlaceID] || { sum: 0, n: 0 };
+        e.sum += Number(s[key]); e.n++;
+      });
+    });
+    var best = null;
+    Object.keys(sums).forEach(function (id) {
+      var avg = sums[id].sum / sums[id].n;
+      if (!best || avg > best.avg || (avg === best.avg && sums[id].n > best.n)) best = { placeId: id, avg: avg, n: sums[id].n };
+    });
+    return best ? { id: aw.id, title: aw.title, place: byId[best.placeId].name, average: Math.round(best.avg * 10) / 10 } : null;
+  }).filter(Boolean);
+
+  var pints = rows.filter(function (r) { return r.PintPrice !== null && r.PintPrice > 0; })
+    .map(function (r) { return { place: byId[r.PlaceID].name, price: r.PintPrice }; })
+    .sort(function (a, b) { return a.price - b.price; });
+
+  var undone = undoneIds_(tripId);
+  var people = {};
+  Object.keys(names).forEach(function (e) { people[e] = { name: names[e], rated: 0, pints: 0, whiskies: 0, otherDrinks: 0, food: 0, favourite: null }; });
+  rows.forEach(function (r) {
+    var p = people[r.UserEmail.toLowerCase()];
+    if (!p) return;
+    p.rated++;
+    if (r.PersonScore !== null && (!p.favourite || r.PersonScore > p.favourite.score)) p.favourite = { name: byId[r.PlaceID].name, score: r.PersonScore };
+  });
+  table_('CheckIns').rows.forEach(function (c) {
+    if (c.TripID !== tripId || undone[c.CheckInID]) return;
+    var p = people[c.UserEmail.toLowerCase()];
+    if (!p) return;
+    if (c.Type === 'PINT') p.pints++;
+    if (c.Type === 'WHISKY') p.whiskies++;
+    if (c.Type === 'OTHER_DRINK') p.otherDrinks++;
+    if (c.Type === 'FOOD') p.food++;
+  });
+
+  var goBack = places.filter(function (p) {
+    return p.personScores.length && p.personScores.every(function (s) { return s.wouldReturn === 'Yes'; });
+  }).map(function (p) { return p.name; });
+
+  return {
+    trip: trip ? tripOut_(trip) : null,
+    counts: {
+      places: places.filter(function (p) { return p.category !== 'Anchor'; }).length,
+      visited: places.filter(function (p) { return p.status === 'Been'; }).length,
+      rated: rated.length,
+      skipped: places.filter(function (p) { return p.status === 'Skipped'; }).length
+    },
+    top: top.slice(0, 5).map(brief),
+    worst: top.length > 1 ? brief(top[top.length - 1]) : null,
+    splits: places.filter(function (p) { return p.split; }).map(function (p) { return { name: p.name, scores: p.personScores.map(function (s) { return s.displayName + ' ' + s.score; }).join(' vs ') }; }),
+    awards: awards,
+    pints: pints.length ? { cheapest: pints[0], dearest: pints[pints.length - 1], average: Math.round(pints.reduce(function (a, x) { return a + x.price; }, 0) / pints.length * 100) / 100, count: pints.length } : null,
+    goBack: goBack,
+    people: Object.keys(people).map(function (e) { return people[e]; })
+  };
+}
+
 // ---------------------------------------------------------------- test-only helper
 
 /** Used only by Tests.gs to remove a test trip and everything in it. Not an API action. */
