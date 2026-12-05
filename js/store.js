@@ -423,6 +423,13 @@ async function pollTick() {
         await Promise.all([reloadPlaces(), loadRoutes().catch((err) => console.warn('routes not refreshed:', err.message))]);
       }
       state.version = res.version;
+      // An app owner changed Settings or the rating questions (e.g. turned pacing nudges on).
+      if (res.settingsVersion !== undefined) {
+        if (state.settingsVersion !== undefined && res.settingsVersion !== state.settingsVersion) {
+          await Promise.all([loadSettings(), loadCriteria()]).catch(() => {});
+        }
+        state.settingsVersion = res.settingsVersion;
+      }
       state.sync = { ok: true, lastAt: Date.now(), failures: 0 };
     }
   } catch (err) {

@@ -10,14 +10,13 @@
 import { el, toast } from './ui.js';
 import {
   state, on, me, setting, activeCheckIns, moodOf, DRINK_TYPES, distanceMeters, displayedScore, hasCoords,
-  setCategoryFilter, walkLabel, CATEGORY_LABELS,
+  setCategoryFilter, walkLabel, CATEGORY_LABELS, emit,
 } from './store.js';
 
 const FOOD = ['Restaurant', 'Grab_and_Go'];
 const SNOOZE_MS = 45 * 60 * 1000;
 const SESSION_MS = 12 * 3600 * 1000;
-let snoozedUntil = 0;
-let snoozedKind = null;
+const snoozed = {}; // kind -> time the "Not now" ends (each nudge snoozes separately)
 
 /** Drinks I've logged since my last food (within the last 12 hours). */
 function drinksSinceFood() {
@@ -27,20 +26,45 @@ function drinksSinceFood() {
   return mine.filter((c) => DRINK_TYPES.includes(c.type) && (!lastFood || c.timestamp > lastFood.timestamp)).length;
 }
 
-/** Which nudge (if any) applies right now: { kind, text, suggestions } or null. */
-export function currentNudge() {
-  if (!setting('PacingEnabled', false) || !state.trip || !state.me) return null;
+/**
+ * The nudges that apply now, most important first:
+ *   eat       mood "Time to eat"
+ *   food      PacingFoodNudgeDrinks drinks since food (beats winding down: eat first)
+ *   winddown  mood "Winding down", or after PacingWindDownHour
+ *   food      mood "Feeling it"
+ */
+function applicable() {
   const mood = moodOf(me());
   const hour = new Date().getHours();
   const windDown = setting('PacingWindDownHour', 21);
   const drinks = drinksSinceFood();
   const limit = setting('PacingFoodNudgeDrinks', 4);
+  const kinds = [];
+  if (mood === 'Time to eat') kinds.push('eat');
+  if (drinks >= limit) kinds.push('food');
+  if (mood === 'Winding down' || hour >= windDown || hour < 5) kinds.push('winddown');
+  if (mood === 'Feeling it') kinds.push('food');
+  return { kinds: [...new Set(kinds)], drinks, limit, mood, hour, windDown };
+}
 
-  let kind = null;
-  if (mood === 'Time to eat') kind = 'eat';
-  else if (mood === 'Winding down' || hour >= windDown || hour < 5) kind = 'winddown';
-  else if (drinks >= limit || mood === 'Feeling it') kind = 'food';
-  if (!kind || (kind === snoozedKind && Date.now() < snoozedUntil)) return null;
+/** For the Trip tab: whether nudges are on, and how close the next one is. */
+export function pacingStatus() {
+  if (!setting('PacingEnabled', false)) return { on: false, text: 'Pacing nudges are off. An app owner can turn them on in ⚙ Settings → Pacing nudges.' };
+  const a = applicable();
+  const live = a.kinds.find((k) => !(snoozed[k] > Date.now()));
+  const snoozedKinds = a.kinds.filter((k) => snoozed[k] > Date.now());
+  const parts = [`${a.drinks} drink${a.drinks === 1 ? '' : 's'} since you last ate; "Food stop?" at ${a.limit}`];
+  if (live) parts.push(`showing now: ${{ eat: 'time to eat', food: 'food stop', winddown: 'winding down' }[live]}`);
+  if (snoozedKinds.length) parts.push(`snoozed: ${snoozedKinds.join(', ')}`);
+  return { on: true, text: `Pacing nudges on · ${parts.join(' · ')}.` };
+}
+
+/** Which nudge (if any) to show right now: { kind, text, suggestions } or null. */
+export function currentNudge() {
+  if (!setting('PacingEnabled', false) || !state.trip || !state.me) return null;
+  const { kinds, drinks, limit } = applicable();
+  const kind = kinds.find((k) => !(snoozed[k] > Date.now()));
+  if (!kind) return null;
 
   const open = state.places.filter((p) => p.status !== 'Skipped' && hasCoords(p));
   const near = (list, n) => list.sort((a, b) => (distanceMeters(a) ?? Infinity) - (distanceMeters(b) ?? Infinity)).slice(0, n);
@@ -77,9 +101,9 @@ export function pacingBanner({ onOpen, onHome }) {
       el('div', { class: 'pacing__actions' },
         n.kind !== 'winddown' ? el('button', { class: 'btn btn--small', onclick: () => setCategoryFilter(new Set(FOOD)) }, 'Show all food') : null,
         n.kind === 'winddown' ? el('button', { class: 'btn btn--small', onclick: () => onHome?.() }, '🏠 Get me home') : null,
-        el('button', { class: 'btn btn--small btn--quiet', onclick: () => { snoozedKind = n.kind; snoozedUntil = Date.now() + SNOOZE_MS; render(); } }, 'Not now')));
+        el('button', { class: 'btn btn--small btn--quiet', onclick: () => { snoozed[n.kind] = Date.now() + SNOOZE_MS; emit('pacing'); } }, 'Not now')));
   };
-  ['checkins', 'places', 'settings', 'position', 'trip'].forEach((e) => on(e, render));
+  ['checkins', 'places', 'settings', 'position', 'trip', 'pacing'].forEach((e) => on(e, render));
   setInterval(render, 60000);
   render();
   return node;

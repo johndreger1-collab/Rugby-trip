@@ -69,7 +69,7 @@ export function openSettings() {
     await withBusy(saveBtn, async () => {
       state.settings = await api('saveSettings', changes);
       emit('settings');
-      toast('Settings saved', 'ok');
+      toast('Settings saved. Other phones pick them up within about 20 seconds.', 'ok', 6000);
     });
   }
 }

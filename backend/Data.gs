@@ -499,7 +499,13 @@ function saveSettings(caller, values) {
     });
   });
   CacheService.getScriptCache().remove('settings');
+  bumpSettingsVersion_();
   return readSettings_();
+}
+
+/** Settings and questions are shared by every trip: one version tells phones to reload them. */
+function bumpSettingsVersion_() {
+  PropertiesService.getScriptProperties().setProperty('ver:settings', new Date().toISOString() + '-' + Utilities.getUuid().slice(0, 8));
 }
 
 // ---------------------------------------------------------------- trips and members
@@ -990,7 +996,13 @@ function getCheckIns(caller, payload) {
 function poll(caller, payload) {
   var tripId = str_(payload.tripId, 60, true, 'tripId');
   requireMember_(caller, tripId);
-  return { version: tripVersion_(tripId), checkIns: getCheckIns(caller, payload), serverTime: new Date().toISOString() };
+  return {
+    version: tripVersion_(tripId),
+    // Changes when an app owner saves Settings or rating questions, so the other phone reloads them.
+    settingsVersion: PropertiesService.getScriptProperties().getProperty('ver:settings') || 'none',
+    checkIns: getCheckIns(caller, payload),
+    serverTime: new Date().toISOString()
+  };
 }
 
 // ---------------------------------------------------------------- routes (section 5.1, Phase 5)
@@ -1201,6 +1213,7 @@ function saveCriteria(caller, payload) {
     }));
   });
   CacheService.getScriptCache().remove('criteria');
+  bumpSettingsVersion_();
   return allCriteria_()[category];
 }
 

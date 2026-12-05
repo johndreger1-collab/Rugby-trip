@@ -8,6 +8,7 @@ import {
   CATEGORY_LABELS, walkLabel,
 } from './store.js';
 import { formatDistance } from './geo.js';
+import { pacingStatus } from './pacing.js';
 
 const DRINK_BUTTONS = [
   { type: 'PINT', label: '🍺 +Pint' },
@@ -79,9 +80,10 @@ export function tallyPanel() {
       el('h3', { class: 'section-title' }, 'Tonight (last 12 hours)'),
       tallyLines(),
       el('p', { class: 'muted small' }, place ? `Drinks are logged at ${place.name} (your last check-in).` : 'Check in at a place to link drinks to it.'),
+      el('p', { class: 'muted small pacing-status' }, pacingStatus().text),
     );
   };
-  const offs = [on('checkins', render), on('trip', render)];
+  const offs = [on('checkins', render), on('trip', render), on('settings', render), on('pacing', render)];
   // "last drink N min ago" ticks on while it is on screen.
   const timer = setInterval(() => { if (document.body.contains(node)) render(); }, 60000);
   render();

@@ -287,6 +287,9 @@ function testPhase4() {
     check_('poll version stable without writes', poll(owner, { tripId: tripId }).version === v2);
     setDesireToTry(owner, { placeId: bar.placeId, value: 2 });
     check_('desire change bumps version', poll(owner, { tripId: tripId }).version !== v2);
+    var sv = poll(owner, { tripId: tripId }).settingsVersion;
+    bumpSettingsVersion_();
+    check_('settings change shows up in poll', poll(owner, { tripId: tripId }).settingsVersion !== sv);
     expectError_('poll: stranger blocked', 'NOT_A_MEMBER', function () { poll(stranger, { tripId: tripId }); });
   } catch (e) {
     check_('testPhase4 crashed', false, e.message);
