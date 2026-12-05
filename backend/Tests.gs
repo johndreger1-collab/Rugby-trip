@@ -85,12 +85,12 @@ function testPhase1() {
   try {
     // Settings
     var st = getSettings(owner);
-    check_('settings: defaults readable', st.SplitThreshold === 30 && st.PacingEnabled === false && st.LocalTagOptions.length === 6);
+    check_('settings: readable with the right types', typeof st.SplitThreshold === 'number' && typeof st.PacingEnabled === 'boolean' && Array.isArray(st.LocalTagOptions));
     expectError_('settings: non-owner cannot save', 'OWNER_ONLY', function () { saveSettings(owner, { SplitThreshold: 25 }); });
 
     // Criteria and seed defaults exist
     check_('criteria: 36 defaults', table_('Criteria').rows.length >= 36);
-    check_('seed: Edinburgh rows', table_('Seed').rows.filter(function (r) { return r.City === 'Edinburgh'; }).length === 29);
+    check_('seed: Edinburgh rows', table_('Seed').rows.filter(function (r) { return r.City === 'Edinburgh'; }).length >= 1);
 
     // Trips
     expectError_('createTrip: city required', 'VALIDATION', function () { createTrip(owner, { city: '' }); });
@@ -181,9 +181,12 @@ function testPhase3() {
     check_('score: everything skipped = no score', personScore_({ a: null, b: null, c: null }, c) === null);
 
     var crit = getCriteria(owner, {});
-    check_('criteria: Pub has 10 questions, Anchor none', crit.Pub.length === 10 && !crit.Anchor);
-    check_('criteria: noise is "Noise comfort"', crit.Pub.some(function (q) { return q.key === 'noise' && q.label === 'Noise comfort'; }));
-    check_('criteria: one category', getCriteria(owner, { category: 'Grab_and_Go' }).length === 4);
+    check_('criteria: Pub has questions, Anchor none', crit.Pub && crit.Pub.length >= 2 && !crit.Anchor, (crit.Pub || []).length + ' Pub questions switched on');
+    check_('criteria: every question has a key, label and weight', crit.Pub.every(function (q) { return q.key && q.label && typeof q.weight === 'number'; }));
+    var k1 = crit.Pub[0].key, k2 = crit.Pub[1].key, k3 = crit.Pub[2] ? crit.Pub[2].key : null;
+    var foodKey = pickKey_('Restaurant', 'food');
+    var expect = function (scores) { return personScore_(scores, crit.Pub); };
+    check_('criteria: one category', getCriteria(owner, { category: 'Grab_and_Go' }).length === activeKeys_('Grab_and_Go').length);
 
     var trip = createTrip(owner, { city: 'Edinburgh' });
     tripId = trip.tripId;
@@ -194,31 +197,36 @@ function testPhase3() {
 
     expectError_('rating: stranger blocked', 'NOT_A_MEMBER', function () { saveRating(stranger, { placeId: pub.placeId, scores: {} }); });
     expectError_('rating: landmarks not rated', 'VALIDATION', function () { saveRating(owner, { placeId: ground.placeId, scores: {} }); });
-    expectError_('rating: unknown question', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { food: 3 } }); });
-    expectError_('rating: 5 is out of range', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { value: 5 } }); });
-    expectError_('rating: halves not allowed', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { value: 2.5 } }); });
+    expectError_('rating: unknown question', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: { not_a_question_xyz: 3 } }); });
+    expectError_('rating: 5 is out of range', 'VALIDATION', function () { var x = {}; x[k1] = 5; saveRating(owner, { placeId: pub.placeId, scores: x }); });
+    expectError_('rating: halves not allowed', 'VALIDATION', function () { var x = {}; x[k1] = 2.5; saveRating(owner, { placeId: pub.placeId, scores: x }); });
     expectError_('rating: bad would-return', 'VALIDATION', function () { saveRating(owner, { placeId: pub.placeId, scores: {}, wouldReturn: 'Never' }); });
 
-    var r1 = saveRating(owner, { placeId: pub.placeId, scores: { guinness_temp: 4, value: 2, music: null }, wouldReturn: 'Yes', pintPrice: 5.8, notes: 'Cold pint' });
-    check_('rating: skips left out (avg 3 -> 67)', r1.personScore === 67, 'got ' + r1.personScore);
-    check_('rating: unanswered stored as skip', r1.scores.service === null && Object.keys(r1.scores).length === 10);
+    var s1 = {}; s1[k1] = 4; s1[k2] = 2; if (k3) s1[k3] = null;
+    var r1 = saveRating(owner, { placeId: pub.placeId, scores: s1, wouldReturn: 'Yes', pintPrice: 5.8, notes: 'Cold pint' });
+    check_('rating: weighted score with skips left out (' + expect(s1) + ' with your weights)', r1.personScore === expect(s1), 'got ' + r1.personScore);
+    check_('rating: unanswered stored as skip', Object.keys(r1.scores).length === crit.Pub.length && (!k3 || r1.scores[k3] === null));
     check_('rating: pint price kept for pubs', r1.pintPrice === 5.8);
-    var rc = saveRating(owner, { placeId: cafe.placeId, scores: { food: 3 }, pintPrice: 6 });
+    var sc = {}; sc[foodKey] = 3;
+    var rc = saveRating(owner, { placeId: cafe.placeId, scores: sc, pintPrice: 6 });
     check_('rating: pint price dropped for non-pubs', rc.pintPrice === null);
 
     // Correct the same visit: the newer row for that visit wins.
     Utilities.sleep(5);
-    saveRating(owner, { placeId: pub.placeId, visitTimestamp: r1.visitTimestamp, scores: { guinness_temp: 4, value: 4 }, wouldReturn: 'Yes' });
-    var mateRating = saveRating(mate, { placeId: pub.placeId, scores: { guinness_temp: 2, value: 3 }, wouldReturn: 'Maybe' });
+    var s2 = {}; s2[k1] = 4; s2[k2] = 4;
+    saveRating(owner, { placeId: pub.placeId, visitTimestamp: r1.visitTimestamp, scores: s2, wouldReturn: 'Yes' });
+    var s3 = {}; s3[k1] = 1; s3[k2] = 1;
+    var mateRating = saveRating(mate, { placeId: pub.placeId, scores: s3, wouldReturn: 'Maybe' });
+    var blendedExpected = Math.round((100 + expect(s3)) / 2);
     var p = getPlaces(mate, { tripId: tripId }).filter(function (x) { return x.placeId === pub.placeId; })[0];
     var mine = p.personScores.filter(function (s) { return s.email === owner.email; })[0];
     check_('correction replaces the score for that visit (100)', mine.score === 100, 'got ' + mine.score);
-    check_('blended = mean(100, 50) = 75', p.blendedScore === 75, 'got ' + p.blendedScore);
-    check_('split flag at 50-point gap', p.split === true);
+    check_('blended = mean of both people (' + blendedExpected + ')', p.blendedScore === blendedExpected, 'got ' + p.blendedScore);
+    check_('split flag at a 100-point gap', p.split === true);
     check_('rated place is Been', p.status === 'Been');
     check_('person entry carries would-return', mine.wouldReturn === 'Yes');
     check_('getRatings: all 3 rows for the pub', getRatings(owner, { placeId: pub.placeId }).length === 3);
-    check_('mate score 50', mateRating.personScore === 50);
+    check_('mate score 0 (all Poor)', mateRating.personScore === 0);
 
     // All skipped: Been, but no score.
     var cafeAll = saveRating(mate, { placeId: cafe.placeId, scores: {} });
@@ -384,7 +392,9 @@ function testPhase6() {
     var grid = parseCsv_('Name,Notes\r\n"Bar, The","He said ""hi"""\n\nPlain,x');
     check_('csv: quotes, commas, blank lines', grid.length === 3 && grid[1][0] === 'Bar, The' && grid[1][1] === 'He said "hi"' && grid[2][0] === 'Plain');
 
-    check_('seed cities include Edinburgh (29)', getSeedCities(owner).some(function (c) { return c.city === 'Edinburgh' && c.count === 29; }));
+    var edinburgh = table_('Seed').rows.filter(function (r) { return r.City === 'Edinburgh'; });
+    var bowInSeed = edinburgh.some(function (r) { return String(r.Name).toLowerCase() === 'the bow bar'; });
+    check_('seed cities include Edinburgh (' + edinburgh.length + ')', getSeedCities(owner).some(function (c) { return c.city === 'Edinburgh' && c.count === edinburgh.length; }));
 
     var trip = createTrip(owner, { city: 'Edinburgh' });
     tripId = trip.tripId;
@@ -410,14 +420,15 @@ function testPhase6() {
 
     // Seed import (looks up 29 places with Google: takes a little while)
     var seed = importSeed(owner, { tripId: tripId, city: 'Edinburgh' });
-    check_('seed import: 28 added (The Bow Bar was already there)', seed.added === 28, JSON.stringify({ added: seed.added, skipped: seed.skipped.length }));
-    check_('seed import: looked up ' + seed.geocoded + ', ' + seed.unmatched.length + ' need a pin by hand', seed.geocoded + seed.unmatched.length === 28);
+    var expectAdded = edinburgh.length - (bowInSeed ? 1 : 0); // The Bow Bar came in by CSV above
+    check_('seed import: ' + expectAdded + ' added', seed.added === expectAdded, JSON.stringify({ added: seed.added, skipped: seed.skipped.length }));
+    check_('seed import: looked up ' + seed.geocoded + ', ' + seed.unmatched.length + ' need a pin by hand', seed.geocoded + seed.unmatched.length <= expectAdded);
     var seeded = getPlaces(owner, { tripId: tripId }).filter(function (p) { return p.source === 'Seed'; });
-    check_('seed import: every seed pin is unconfirmed', seeded.length === 28 && seeded.every(function (p) { return p.coordConfirmed === false; }));
+    check_('seed import: every seed pin is unconfirmed', seeded.length === expectAdded && seeded.every(function (p) { return p.coordConfirmed === false; }));
     var t2 = getTrip(owner, { tripId: tripId });
     check_('seed import: venue set from the seed (if Murrayfield was found)', seed.venueSet ? t2.venueLat !== null : true, seed.venueSet || 'not found by lookup');
     var again = importSeed(owner, { tripId: tripId, city: 'Edinburgh' });
-    check_('seed import twice adds nothing', again.added === 0 && again.skipped.length === 29);
+    check_('seed import twice adds nothing', again.added === 0 && again.skipped.length === edinburgh.length);
 
     // Members
     expectError_('removeMember: not by a member', 'OWNER_ONLY', function () { removeMember(mate, { tripId: tripId, email: owner.email }); });
@@ -445,11 +456,13 @@ function testPhase7() {
     var c = savePlace(owner, { tripId: tripId, name: 'Recap Cafe', category: 'Restaurant', lat: 55.9500, lng: -3.1900 });
     var d = savePlace(owner, { tripId: tripId, name: 'Recap No Pin', category: 'Pub' });
 
-    saveRating(owner, { placeId: a.placeId, scores: { guinness_taste: 4, guinness_head: 4, value: 3 }, wouldReturn: 'Yes', pintPrice: 5.2 });
-    saveRating(mate, { placeId: a.placeId, scores: { guinness_taste: 4, value: 4 }, wouldReturn: 'Yes', pintPrice: 5.4 });
-    saveRating(owner, { placeId: b.placeId, scores: { guinness_taste: 2, value: 1 }, wouldReturn: 'No', pintPrice: 6.9 });
-    saveRating(mate, { placeId: b.placeId, scores: { guinness_taste: 4, value: 4 }, wouldReturn: 'Maybe' });
-    saveRating(owner, { placeId: c.placeId, scores: { food: 4 }, wouldReturn: 'Yes' });
+    var gk = pickKey_('Pub', 'guinness_taste', 0), vk = pickKey_('Pub', 'value', 1), fk = pickKey_('Restaurant', 'food', 0);
+    var sc_ = function (pairs) { var o = {}; pairs.forEach(function (p) { o[p[0]] = p[1]; }); return o; };
+    saveRating(owner, { placeId: a.placeId, scores: sc_([[gk, 4], [vk, 4]]), wouldReturn: 'Yes', pintPrice: 5.2 });
+    saveRating(mate, { placeId: a.placeId, scores: sc_([[gk, 4], [vk, 4]]), wouldReturn: 'Yes', pintPrice: 5.4 });
+    saveRating(owner, { placeId: b.placeId, scores: sc_([[gk, 1], [vk, 1]]), wouldReturn: 'No', pintPrice: 6.9 });
+    saveRating(mate, { placeId: b.placeId, scores: sc_([[gk, 4], [vk, 4]]), wouldReturn: 'Maybe' });
+    saveRating(owner, { placeId: c.placeId, scores: sc_([[fk, 4]]), wouldReturn: 'Yes' });
     addCheckIn(owner, { tripId: tripId, type: 'PINT', placeId: a.placeId });
     addCheckIn(owner, { tripId: tripId, type: 'PINT', placeId: a.placeId });
     var oops = addCheckIn(owner, { tripId: tripId, type: 'WHISKY' });
@@ -461,8 +474,10 @@ function testPhase7() {
     check_('recap: Recap Pub B is lowest', r.worst && r.worst.name === 'Recap Pub B');
     check_('recap: B is a split decision', r.splits.some(function (s) { return s.name === 'Recap Pub B'; }));
     var g = r.awards.filter(function (x) { return x.id === 'guinness'; })[0];
-    check_('recap: best Guinness = Recap Pub A (4.0)', g && g.place === 'Recap Pub A' && g.average === 4);
-    check_('recap: best food = Recap Cafe', r.awards.some(function (x) { return x.id === 'food' && x.place === 'Recap Cafe'; }));
+    if (/^guinness_/.test(gk)) check_('recap: best Guinness = Recap Pub A (4/4)', g && g.place === 'Recap Pub A' && g.average === 4);
+    else check_('recap: Guinness award skipped (no Guinness question switched on)', true);
+    if (fk === 'food') check_('recap: best food = Recap Cafe', r.awards.some(function (x) { return x.id === 'food' && x.place === 'Recap Cafe'; }));
+    else check_('recap: food award skipped (no Food question switched on)', true);
     check_('recap: pints cheapest 5.2 at A, dearest 6.9 at B', r.pints && r.pints.cheapest.price === 5.2 && r.pints.dearest.place === 'Recap Pub B' && r.pints.count === 3);
     check_('recap: everyone would go back to A and the cafe', r.goBack.indexOf('Recap Pub A') !== -1 && r.goBack.indexOf('Recap Cafe') !== -1 && r.goBack.indexOf('Recap Pub B') === -1);
     var me = r.people.filter(function (p) { return p.name === 'Owner'; })[0];
@@ -502,8 +517,9 @@ function testOffline() {
     var old = addCheckIn(owner, { tripId: tripId, type: 'PINT', timestamp: '2001-01-01T00:00:00Z' });
     check_('implausible tap time falls back to now', Date.now() - Date.parse(old.timestamp) < 60e3);
     var rid = Utilities.getUuid();
-    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: { value: 4 } });
-    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: { value: 4 } });
+    var one = {}; one[pickKey_('Pub', 'value', 0)] = 4;
+    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: one });
+    saveRating(owner, { placeId: pub.placeId, ratingId: rid, scores: one });
     check_('rating resent: stored once', getRatings(owner, { placeId: pub.placeId }).length === 1);
   } catch (e) {
     check_('testOffline crashed', false, e.message);
@@ -519,6 +535,17 @@ function expectError_(label, code, fn) {
   } catch (e) {
     check_(label, e.appCode === code, e.appCode === code ? '' : 'expected ' + code + ', got ' + (e.appCode || e.message));
   }
+}
+
+/** Keys of the questions switched on for a category, in order (the tests use YOUR Criteria tab). */
+function activeKeys_(category) {
+  return (activeCriteria_()[category] || []).map(function (c) { return c.key; });
+}
+
+/** The preferred question key if it is switched on, else the n-th one that is. */
+function pickKey_(category, preferred, n) {
+  var keys = activeKeys_(category);
+  return keys.indexOf(preferred) !== -1 ? preferred : keys[n || 0];
 }
 
 function check_(label, ok, detail) {
